@@ -23,27 +23,6 @@
     }
   ],
   "extra_entities": {
-    "media_player.master_bedroom_nest": {
-      "state": "idle",
-      "attributes": {
-        "friendly_name": "Master Bedroom Nest",
-        "volume_level": 0.45
-      }
-    },
-    "media_player.nursery_sonos": {
-      "state": "idle",
-      "attributes": {
-        "friendly_name": "Nursery Sonos",
-        "volume_level": 0.3
-      }
-    },
-    "media_player.guest_room_esphome": {
-      "state": "idle",
-      "attributes": {
-        "friendly_name": "Guest Room ESPHome",
-        "volume_level": 0.35
-      }
-    },
     "sensor.aether_noise_status": {
       "state": "42.5",
       "attributes": {
