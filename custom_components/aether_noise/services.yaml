@@ -1,0 +1,91 @@
+start:
+  name: "Start sleep soundscape"
+  description: "Wake the shared Aether Noise DSP station (if dormant), clamp target speaker volumes to a safe sleep ceiling, and start local LAN LIVE WAV streaming."
+  target:
+    entity:
+      - domain:
+          - "media_player"
+  fields:
+    sleep_volume:
+      name: "Sleep volume ceiling"
+      description: "Maximum speaker volume level (0.05 to 0.60) clamped before playback starts."
+      required: false
+      example: 0.25
+      selector:
+        number:
+          min: 0.05
+          max: 0.6
+          step: 0.01
+          mode: "slider"
+    duration_minutes:
+      name: "Sleep timer duration"
+      description: "Minutes until automatic fade-out begins (0 for all-night playback until stopped, or 15 to 720 minutes)."
+      required: false
+      default: 0
+      example: 60
+      selector:
+        number:
+          min: 0
+          max: 720
+          step: 5
+          unit_of_measurement: "min"
+          mode: "box"
+    fade_in_seconds:
+      name: "Fade-in duration"
+      description: "Cosine S-curve fade-in duration in seconds (2 to 15)."
+      required: false
+      example: 5
+      selector:
+        number:
+          min: 2
+          max: 15
+          step: 1
+          unit_of_measurement: "s"
+          mode: "slider"
+    watchdog_mode:
+      name: "Watchdog mode"
+      description: "Strict (voice-stop friendly) or Aggressive (always recover until stopped from Home Assistant)."
+      required: false
+      example: "strict"
+      selector:
+        select:
+          options:
+            - "strict"
+            - "aggressive"
+stop:
+  name: "Stop sleep soundscape"
+  description: "Disarm speaker watchdogs, apply a smooth fade-out, stop playback, and put the shared DSP engine back to sleep when zero subscribers remain."
+  target:
+    entity:
+      - domain:
+          - "media_player"
+  fields:
+    fade_out_seconds:
+      name: "Fade-out duration"
+      description: "Immediate stop fade-out duration in seconds (0 to 30)."
+      required: false
+      default: 5
+      example: 5
+      selector:
+        number:
+          min: 0
+          max: 30
+          step: 1
+          unit_of_measurement: "s"
+          mode: "slider"
+preview_soundscape:
+  name: "Preview tonight's soundscape"
+  description: "Compute and return tonight's deterministic daily seed, sampled telemetry inputs, and effective acoustic parameters without waking the audio engine."
+  fields:
+    telemetry_drift:
+      name: "Telemetry drift override"
+      description: "Optional drift percentage override (0 to 100) for previewing telemetry influence."
+      required: false
+      example: 40
+      selector:
+        number:
+          min: 0
+          max: 100
+          step: 5
+          unit_of_measurement: "%"
+          mode: "slider"

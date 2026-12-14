@@ -1,0 +1,28 @@
+{
+  "domain": "aether_noise",
+  "name": "Aether Noise",
+  "after_dependencies": [
+    "recorder"
+  ],
+  "categories": [
+    "helpers"
+  ],
+  "codeowners": [
+    "@neural-tinker"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "frontend",
+    "http",
+    "lovelace"
+  ],
+  "documentation": "https://github.com/neural-tinker/aether-noise",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/neural-tinker/aether-noise/issues",
+  "requirements": [
+    "numpy>=1.26.0"
+  ],
+  "single_config_entry": true,
+  "version": "1.0.0"
+}

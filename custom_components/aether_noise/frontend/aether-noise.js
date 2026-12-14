@@ -1,0 +1,3054 @@
+/*!
+ * Aether Noise (aether-noise)
+ * @version 1.0.0
+ * @author neural-tinker
+ * @license MIT
+ * Copyright (c) 2026 neural-tinker
+ * Bundled Lovelace card module for Home Assistant custom integration (HACS & HA Marketplace).
+ */
+
+const CARD_TAG = "aether-noise";
+const EDITOR_TAG = `${CARD_TAG}-editor`;
+const CARD_TITLE = "Aether Noise";
+const CARD_VERSION = "1.0.0";
+const CARD_DESCRIPTION =
+  "Procedural sleep soundscape station with 3-layer mixer and multi-room LIVE WAV fan-out.";
+const CARD_PREFIX = "aether_noise";
+const STORAGE_PREFIX = "aether_noise_card";
+const INTEGRATION_DOMAIN = "aether_noise";
+const ASSET_BASE_URL = `/${INTEGRATION_DOMAIN}_static/assets`;
+const SAVE_DEBOUNCE_MS = 400;
+const MIXER_DEBOUNCE_MS = 180;
+
+const INLINE_ASSETS = Object.freeze({});
+
+const DEFAULT_CONFIG = Object.freeze({
+  type: `custom:${CARD_TAG}`,
+  card_id: null,
+  title: "Aether Noise",
+  show_header: true,
+  haptics: true,
+  height_mode: "auto",
+  card_height: 620,
+  default_speaker: "",
+  show_visualizer: true,
+  show_diagnostics: true,
+  admin_control_only: false,
+});
+
+const EDITOR_SCHEMA = Object.freeze([
+  {
+    key: "admin_control_only",
+    label: "Admin Control Lock (Restrict Mixer to HA Admins)",
+    type: "boolean",
+    adminOnly: true,
+  },
+  {
+    key: "title",
+    label: "Card Title",
+    type: "text",
+    placeholder: "Aether Noise",
+  },
+  {
+    key: "show_header",
+    label: "Show Header Bar",
+    type: "boolean",
+  },
+  {
+    key: "haptics",
+    label: "Haptic Feedback",
+    type: "boolean",
+  },
+  {
+    key: "default_speaker",
+    label: "Default Target Speaker",
+    type: "entity",
+    domain: "media_player",
+    placeholder: "Select media_player...",
+  },
+  {
+    key: "show_visualizer",
+    label: "Show Acoustic Horizon Visualizer",
+    type: "boolean",
+  },
+  {
+    key: "show_diagnostics",
+    label: "Show Buffer & Telemetry Diagnostics",
+    type: "boolean",
+  },
+  {
+    key: "height_mode",
+    label: "Card Height Mode",
+    type: "select",
+    options: [
+      { value: "auto", label: "Auto (Full-Screen on Panel & Cast)" },
+      { value: "fullscreen", label: "Always Full-Screen Height" },
+      { value: "fixed", label: "Always Fixed Height" },
+    ],
+  },
+  {
+    key: "card_height",
+    label: "Fixed Card Height",
+    type: "range",
+    min: 360,
+    max: 860,
+    step: 20,
+    unit: "px",
+  },
+]);
+
+const BASE_TYPE_CHOICES = Object.freeze([
+  { value: "colored_noise", label: "Colored Noise" },
+  { value: "box_fan", label: "Box Fan" },
+  { value: "noise_fan_blend", label: "Noise + Fan" },
+]);
+
+const NATURE_LAYER_CHOICES = Object.freeze([
+  { value: "none", label: "None" },
+  { value: "ocean", label: "Ocean" },
+  { value: "rain", label: "Rain" },
+  { value: "rain_thunder", label: "Rain + Thunder" },
+  { value: "wind", label: "Wind" },
+]);
+
+const SLEEP_FREQ_CHOICES = Object.freeze([
+  { value: "off", label: "Off" },
+  { value: "theta", label: "Theta (5.5 Hz)" },
+  { value: "delta", label: "Delta (2.5 Hz)" },
+  { value: "warm_drone", label: "Warm Drone" },
+  { value: "auto_fade_ramp", label: "45m Auto-Ramp" },
+]);
+
+const DURATION_CHOICES = Object.freeze([
+  { value: "0", label: "All Night" },
+  { value: "30", label: "30 min" },
+  { value: "60", label: "60 min" },
+  { value: "90", label: "90 min" },
+  { value: "120", label: "2 hours" },
+  { value: "480", label: "8 hours" },
+]);
+
+const DEFAULT_STATION_STATE = Object.freeze({
+  status: "dormant",
+  is_broadcasting: false,
+  base_type: "colored_noise",
+  warmth: 65,
+  nature_layer: "ocean",
+  nature_mix: 35,
+  sleep_frequency: "off",
+  frequency_level: 15,
+  telemetry_drift: 40,
+  default_sleep_volume: 0.25,
+  fade_in_seconds: 5,
+  default_fade_out_minutes: 15,
+  watchdog_mode: "strict",
+  watchdog_max_retries: 4,
+  max_subscribers: 6,
+  daily_seed: 0,
+  noise_alpha: 1.43,
+  buffer_seconds: 0,
+  lifeboat_active: false,
+  subscriber_count: 0,
+  active_speakers: [],
+  subscribers: [],
+  watchdog_reconnects: 0,
+  telemetry_summary: {},
+});
+
+/* -------------------------------------------------------------------------- */
+/* Utility Helpers                                                            */
+/* -------------------------------------------------------------------------- */
+
+function deepClone(value) {
+  if (value === null || typeof value !== "object") {
+    return value;
+  }
+  if (typeof structuredClone === "function") {
+    try {
+      return structuredClone(value);
+    } catch (_) {
+      // Fallback for non-cloneable references
+    }
+  }
+  return JSON.parse(JSON.stringify(value));
+}
+
+function generateUniqueCardId() {
+  return `${CARD_PREFIX}_${Math.random().toString(36).slice(2, 9)}`;
+}
+
+function getStorageKey(cardId) {
+  return `${STORAGE_PREFIX}_${cardId || "default"}`;
+}
+
+function computeConfigSignature(config) {
+  if (!config || typeof config !== "object") return "";
+  const normalized = {
+    ...deepClone(DEFAULT_CONFIG),
+    ...deepClone(config),
+    type: `custom:${CARD_TAG}`,
+    card_id: config.card_id || "default",
+  };
+  const sorted = {};
+  for (const key of Object.keys(normalized).sort()) {
+    sorted[key] = normalized[key];
+  }
+  return JSON.stringify(sorted);
+}
+
+function parseOverrideEnvelope(rawEntry, expectedBaseSig = null) {
+  if (!rawEntry || typeof rawEntry !== "object") return null;
+  if (rawEntry.config && typeof rawEntry.config === "object") {
+    if (
+      expectedBaseSig &&
+      typeof rawEntry.base_sig === "string" &&
+      rawEntry.base_sig.length > 0 &&
+      rawEntry.base_sig !== expectedBaseSig
+    ) {
+      return null;
+    }
+    return {
+      base_sig: typeof rawEntry.base_sig === "string" ? rawEntry.base_sig : "",
+      updated_at: Number(rawEntry.updated_at) || 0,
+      config: deepClone(rawEntry.config),
+    };
+  }
+  return {
+    base_sig: "",
+    updated_at: 0,
+    config: deepClone(rawEntry),
+  };
+}
+
+function readLocalConfigOverride(cardId, expectedBaseSig = null) {
+  try {
+    const key = getStorageKey(cardId);
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const envelope = parseOverrideEnvelope(parsed, expectedBaseSig);
+    if (!envelope && parsed && typeof parsed === "object" && parsed.base_sig) {
+      window.localStorage.removeItem(key);
+    }
+    return envelope;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeLocalConfigOverride(cardId, config, baseSig = "", updatedAt = Date.now()) {
+  const envelope = {
+    base_sig: baseSig || "",
+    updated_at: Number(updatedAt) || Date.now(),
+    config: deepClone(config),
+  };
+  try {
+    window.localStorage.setItem(getStorageKey(cardId), JSON.stringify(envelope));
+  } catch (_) {
+    // Ignore storage quota errors
+  }
+  return envelope;
+}
+
+function clearLocalConfigOverride(cardId) {
+  try {
+    window.localStorage.removeItem(getStorageKey(cardId));
+  } catch (_) {
+    // Ignore storage errors
+  }
+}
+
+function clearUserConfigOverride(hass, cardId) {
+  clearLocalConfigOverride(cardId);
+  if (hass && typeof hass.callWS === "function") {
+    Promise.resolve(
+      hass.callWS({
+        type: "frontend/set_user_data",
+        key: getStorageKey(cardId),
+        value: null,
+      })
+    ).catch(() => {});
+  }
+}
+
+function formatHaEntityName(hass, stateObj, fallbackId = "") {
+  if (stateObj && hass && typeof hass.formatEntityName === "function") {
+    try {
+      const formatted = hass.formatEntityName(stateObj);
+      if (typeof formatted === "string" && formatted.trim()) {
+        return formatted.trim();
+      }
+    } catch (_) {}
+  }
+  const friendly = stateObj?.attributes?.friendly_name;
+  if (typeof friendly === "string" && friendly.trim()) {
+    return friendly.trim();
+  }
+  return stateObj?.entity_id || fallbackId || "Speaker";
+}
+
+function formatHaEntityState(hass, stateObj) {
+  if (!stateObj) return "Unavailable";
+  if (hass && typeof hass.formatEntityState === "function") {
+    try {
+      return hass.formatEntityState(stateObj);
+    } catch (_) {}
+  }
+  return String(stateObj.state ?? "Unavailable");
+}
+
+function dispatchHaMoreInfo(targetEl, entityId) {
+  if (!targetEl || !entityId) return;
+  targetEl.dispatchEvent(
+    new CustomEvent("hass-more-info", {
+      detail: { entityId },
+      bubbles: true,
+      composed: true,
+    })
+  );
+}
+
+const VALID_HAPTIC_TYPES = Object.freeze(
+  new Set(["light", "medium", "heavy", "selection", "success", "warning", "failure"])
+);
+const HAPTIC_SELECTION_THROTTLE_MS = 50;
+const HAPTIC_PENDING_DEFAULT_TTL_MS = 8000;
+
+function isHapticTargetDisabled(el) {
+  if (!el || typeof el !== "object") return true;
+  if (el.disabled === true) return true;
+  if (typeof el.matches === "function" && el.matches(":disabled")) return true;
+  if (typeof el.getAttribute === "function" && el.getAttribute("aria-disabled") === "true") {
+    return true;
+  }
+  if (typeof el.closest === "function" && el.closest("[disabled], [aria-disabled='true']")) {
+    return true;
+  }
+  return false;
+}
+
+function dispatchCompanionHaptic(type = "light") {
+  if (typeof window === "undefined" || !VALID_HAPTIC_TYPES.has(type)) return;
+  window.dispatchEvent(new CustomEvent("haptic", { detail: type }));
+}
+
+function resolveAssetUrl(relativePath, hass = null) {
+  const clean = String(relativePath || "").replace(/^\/+/, "");
+  if (clean && Object.prototype.hasOwnProperty.call(INLINE_ASSETS, clean)) {
+    return INLINE_ASSETS[clean];
+  }
+
+  try {
+    if (
+      typeof import.meta !== "undefined" &&
+      import.meta.url &&
+      /^https?:/i.test(import.meta.url) &&
+      /\/(?:hacsfiles|local\/community|[a-z0-9_]+_static)\//i.test(import.meta.url)
+    ) {
+      const moduleDir = new URL("./", import.meta.url);
+      return clean ? new URL(`assets/${clean}`, moduleDir).href : new URL("assets", moduleDir).href;
+    }
+  } catch (_) {}
+
+  const canonicalPath = clean ? `${ASSET_BASE_URL}/${clean}` : ASSET_BASE_URL;
+
+  if (hass && typeof hass.hassUrl === "function") {
+    try {
+      const resolved = hass.hassUrl(canonicalPath);
+      if (typeof resolved === "string" && resolved.length > 0) {
+        return resolved;
+      }
+    } catch (_) {}
+  }
+
+  if (typeof hass?.auth?.data?.hassUrl === "string" && hass.auth.data.hassUrl.length > 0) {
+    try {
+      return new URL(canonicalPath, hass.auth.data.hassUrl).href;
+    } catch (_) {}
+  }
+
+  try {
+    if (
+      typeof import.meta !== "undefined" &&
+      import.meta.url &&
+      /^https?:/i.test(import.meta.url)
+    ) {
+      return new URL(canonicalPath, import.meta.url).href;
+    }
+  } catch (_) {}
+
+  return canonicalPath;
+}
+
+/* -------------------------------------------------------------------------- */
+/* Shared Visual Settings Editor (`<aether-noise-editor>`)                    */
+/* -------------------------------------------------------------------------- */
+
+class AetherNoiseEditor extends HTMLElement {
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._config = deepClone(DEFAULT_CONFIG);
+    this._hass = null;
+    this._lovelace = null;
+    this._rendered = false;
+    this._hapticsBound = false;
+    this._lastSelectionHaptic = 0;
+  }
+
+  _initHaptics() {
+    if (this._hapticsBound || !this.shadowRoot) return;
+    this._hapticsBound = true;
+    this.shadowRoot.addEventListener(
+      "click",
+      (e) => {
+        if (e.__forgeHapticHandled) return;
+        const el = e.composedPath().find((n) => n?.dataset?.haptic);
+        if (!el || isHapticTargetDisabled(el)) return;
+        e.__forgeHapticHandled = true;
+        this._haptic(el.dataset.haptic);
+      },
+      { capture: true }
+    );
+  }
+
+  _haptic(type = "light") {
+    if (this._config?.haptics === false) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    if (!VALID_HAPTIC_TYPES.has(type)) return;
+    if (type === "selection") {
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      if (now - (this._lastSelectionHaptic || 0) < HAPTIC_SELECTION_THROTTLE_MS) return;
+      this._lastSelectionHaptic = now;
+    }
+    dispatchCompanionHaptic(type);
+  }
+
+  set hass(hass) {
+    this._hass = hass;
+    if (this._rendered) {
+      this._syncAdminVisibility();
+      this._syncHaPickers();
+    }
+  }
+
+  get hass() {
+    return this._hass;
+  }
+
+  set lovelace(lovelace) {
+    this._lovelace = lovelace;
+  }
+
+  get lovelace() {
+    return this._lovelace;
+  }
+
+  setConfig(config) {
+    const incoming = deepClone(config || {});
+    this._config = {
+      ...deepClone(DEFAULT_CONFIG),
+      ...incoming,
+      type: `custom:${CARD_TAG}`,
+      card_id: incoming.card_id || this._config.card_id || null,
+    };
+
+    if (!this._rendered) {
+      this._buildDOM();
+    }
+    this._syncAdminVisibility();
+    this._syncControlsFromConfig();
+  }
+
+  _syncAdminVisibility() {
+    if (!this._rendered) return;
+    const isAdmin = this._hass?.user?.is_admin === true;
+    const adminRows = this.shadowRoot.querySelectorAll('[data-admin-only="true"]');
+    for (const row of adminRows) {
+      row.hidden = !isAdmin;
+    }
+  }
+
+  _buildDOM() {
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host {
+          display: block;
+          box-sizing: border-box;
+          font-family: var(--ha-font-family-body, var(--paper-font-body1_-_font-family, Roboto, Noto, system-ui, -apple-system, sans-serif));
+          color: var(--primary-text-color, #212121);
+        }
+        [hidden] {
+          display: none !important;
+        }
+        .editor-root {
+          display: flex;
+          flex-direction: column;
+          gap: 14px;
+          padding: 4px 0;
+        }
+        .control-row {
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+        }
+        .control-row.inline {
+          flex-direction: row;
+          align-items: center;
+          justify-content: space-between;
+          gap: 12px;
+        }
+        .control-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          font-size: 13px;
+          font-weight: 500;
+          color: var(--primary-text-color, #212121);
+        }
+        .value-badge {
+          font-variant-numeric: tabular-nums;
+          font-size: 11.5px;
+          font-weight: 600;
+          padding: 2px 8px;
+          border-radius: 999px;
+          background: var(--secondary-background-color, rgba(3, 169, 244, 0.12));
+          background: color-mix(in srgb, var(--primary-color, #03a9f4) 12%, transparent);
+          color: var(--primary-text-color, #212121);
+        }
+        input[type="text"],
+        select {
+          width: 100%;
+          box-sizing: border-box;
+          padding: 8px 10px;
+          border-radius: 8px;
+          border: 1px solid var(--input-idle-line-color, var(--divider-color, rgba(0, 0, 0, 0.22)));
+          background: var(--ha-card-background, var(--card-background-color, #ffffff));
+          color: var(--primary-text-color, #212121);
+          font-size: 13px;
+          outline: none;
+        }
+        input[type="text"]:focus,
+        select:focus {
+          border-color: var(--primary-color, #03a9f4);
+        }
+        input[type="text"]:focus-visible,
+        select:focus-visible,
+        input[type="range"]:focus-visible,
+        input[type="checkbox"]:focus-visible,
+        .reset-btn:focus-visible {
+          outline: 2px solid var(--primary-color, #03a9f4);
+          outline-offset: 2px;
+        }
+        input[type="range"] {
+          width: 100%;
+          accent-color: var(--primary-color, #03a9f4);
+          cursor: pointer;
+        }
+        input[type="checkbox"] {
+          width: 18px;
+          height: 18px;
+          accent-color: var(--primary-color, #03a9f4);
+          cursor: pointer;
+          flex-shrink: 0;
+        }
+        .editor-footer {
+          display: flex;
+          justify-content: flex-end;
+          padding-top: 8px;
+          border-top: 1px solid var(--divider-color, rgba(0, 0, 0, 0.12));
+        }
+        .reset-btn {
+          appearance: none;
+          border: 1px solid var(--error-color, #db4437);
+          border-color: color-mix(in srgb, var(--error-color, #db4437) 45%, transparent);
+          background: rgba(219, 68, 55, 0.1);
+          background: color-mix(in srgb, var(--error-color, #db4437) 10%, transparent);
+          color: var(--error-color, #db4437);
+          border-radius: 8px;
+          padding: 7px 12px;
+          font-size: 12px;
+          font-weight: 600;
+          cursor: pointer;
+          transition: background-color 0.15s ease, border-color 0.15s ease;
+        }
+        .reset-btn:hover {
+          background: rgba(219, 68, 55, 0.18);
+          background: color-mix(in srgb, var(--error-color, #db4437) 18%, transparent);
+        }
+      </style>
+      <div class="editor-root" data-role="editor-controls"></div>
+      <div class="editor-footer">
+        <button type="button" class="reset-btn" data-role="reset-defaults" data-haptic="heavy">
+          Reset to Defaults
+        </button>
+      </div>
+    `;
+
+    this._initHaptics();
+    const container = this.shadowRoot.querySelector('[data-role="editor-controls"]');
+
+    for (const field of EDITOR_SCHEMA) {
+      const row = document.createElement("div");
+      row.className = field.type === "boolean" ? "control-row inline" : "control-row";
+      if (field.adminOnly) {
+        row.dataset.adminOnly = "true";
+        row.hidden = this._hass?.user?.is_admin !== true;
+      }
+
+      if (field.type === "boolean") {
+        const label = document.createElement("label");
+        label.className = "control-header";
+        label.setAttribute("for", `ctrl-${field.key}`);
+        label.textContent = field.label;
+
+        const input = document.createElement("input");
+        input.type = "checkbox";
+        input.id = `ctrl-${field.key}`;
+        input.dataset.key = field.key;
+        if (field.key !== "haptics") {
+          input.dataset.haptic = "light";
+        }
+        input.addEventListener("change", () => {
+          this._updateField(field.key, input.checked);
+          if (field.key === "haptics" && input.checked) {
+            this._haptic("light");
+          }
+          if (
+            field.key === "admin_control_only" &&
+            this._hass?.user?.is_admin === true &&
+            typeof this._hass?.callWS === "function"
+          ) {
+            Promise.resolve(
+              this._hass.callWS({
+                type: `${INTEGRATION_DOMAIN}/mutate`,
+                action: "update_global_settings",
+                payload: { admin_control_only: input.checked },
+              })
+            ).catch(() => {});
+          }
+        });
+
+        row.append(label, input);
+      } else if (field.type === "range") {
+        const header = document.createElement("div");
+        header.className = "control-header";
+
+        const label = document.createElement("label");
+        label.setAttribute("for", `ctrl-${field.key}`);
+        label.textContent = field.label;
+
+        const badge = document.createElement("span");
+        badge.className = "value-badge";
+        badge.dataset.badgeFor = field.key;
+
+        header.append(label, badge);
+
+        const input = document.createElement("input");
+        input.type = "range";
+        input.id = `ctrl-${field.key}`;
+        input.dataset.key = field.key;
+        input.min = String(field.min ?? 0);
+        input.max = String(field.max ?? 100);
+        input.step = String(field.step ?? 1);
+        input.addEventListener("input", () => {
+          const numericVal = Number(input.value);
+          badge.textContent = `${numericVal}${field.unit || ""}`;
+          if (String(numericVal) !== input.dataset.lastStepVal) {
+            input.dataset.lastStepVal = String(numericVal);
+            this._haptic("selection");
+          }
+          this._updateField(field.key, numericVal);
+        });
+
+        row.append(header, input);
+      } else if (field.type === "select") {
+        const header = document.createElement("div");
+        header.className = "control-header";
+        const label = document.createElement("label");
+        label.setAttribute("for", `ctrl-${field.key}`);
+        label.textContent = field.label;
+        header.append(label);
+
+        const select = document.createElement("select");
+        select.id = `ctrl-${field.key}`;
+        select.dataset.key = field.key;
+        for (const opt of field.options || []) {
+          const optionEl = document.createElement("option");
+          optionEl.value = opt.value;
+          optionEl.textContent = opt.label;
+          select.appendChild(optionEl);
+        }
+        select.addEventListener("change", () => {
+          this._haptic("selection");
+          this._updateField(field.key, select.value);
+        });
+
+        row.append(header, select);
+      } else if (field.type === "entity") {
+        const header = document.createElement("div");
+        header.className = "control-header";
+        const label = document.createElement("label");
+        label.setAttribute("for", `ctrl-${field.key}`);
+        label.textContent = field.label;
+        header.append(label);
+
+        const pickerSlot = document.createElement("div");
+        pickerSlot.dataset.pickerSlotFor = field.key;
+        this._mountPickerControl(pickerSlot, field);
+
+        row.append(header, pickerSlot);
+      } else {
+        const header = document.createElement("div");
+        header.className = "control-header";
+        const label = document.createElement("label");
+        label.setAttribute("for", `ctrl-${field.key}`);
+        label.textContent = field.label;
+        header.append(label);
+
+        const input = document.createElement("input");
+        input.type = "text";
+        input.id = `ctrl-${field.key}`;
+        input.dataset.key = field.key;
+        input.placeholder = field.placeholder || "";
+        input.addEventListener("input", () => {
+          this._updateField(field.key, input.value);
+        });
+
+        row.append(header, input);
+      }
+
+      container.appendChild(row);
+    }
+
+    const resetBtn = this.shadowRoot.querySelector('[data-role="reset-defaults"]');
+    resetBtn.addEventListener("click", () => {
+      this._resetToDefaults();
+    });
+
+    this._rendered = true;
+    this._syncAdminVisibility();
+    this._syncHaPickers();
+  }
+
+  _mountPickerControl(slotEl, field) {
+    if (!slotEl) return;
+    const useHaSelector =
+      typeof customElements !== "undefined" && Boolean(customElements.get("ha-selector"));
+    const desiredMode = useHaSelector ? "ha-selector" : "datalist";
+    if (slotEl.dataset.pickerMode === desiredMode) return;
+
+    slotEl.replaceChildren();
+    slotEl.dataset.pickerMode = desiredMode;
+    const curVal = String(this._config[field.key] ?? DEFAULT_CONFIG[field.key] ?? "");
+
+    if (useHaSelector) {
+      const sel = document.createElement("ha-selector");
+      sel.id = `ctrl-${field.key}`;
+      sel.dataset.key = field.key;
+      sel.hass = this._hass;
+      sel.label = "";
+      sel.required = false;
+      sel.selector = { entity: field.domain ? { domain: field.domain } : {} };
+      sel.value = curVal;
+      sel.addEventListener("value-changed", (ev) => {
+        ev.stopPropagation();
+        this._updateField(field.key, typeof ev.detail?.value === "string" ? ev.detail.value : "");
+      });
+      slotEl.appendChild(sel);
+      return;
+    }
+
+    const listId = `datalist-${field.key}`;
+    const input = document.createElement("input");
+    input.type = "text";
+    input.id = `ctrl-${field.key}`;
+    input.dataset.key = field.key;
+    input.setAttribute("list", listId);
+    input.placeholder = field.placeholder || "Search or select entity...";
+    input.value = curVal;
+    input.addEventListener("input", () => {
+      const trimmed = input.value.trim();
+      if (trimmed === "" || this._hass?.states?.[trimmed]) {
+        this._updateField(field.key, trimmed);
+      }
+    });
+    input.addEventListener("change", () => {
+      this._updateField(field.key, input.value.trim());
+    });
+
+    const datalist = document.createElement("datalist");
+    datalist.id = listId;
+    datalist.dataset.datalistFor = field.key;
+    slotEl.append(input, datalist);
+    this._populateFallbackDatalist(datalist, field);
+  }
+
+  _populateFallbackDatalist(datalistEl, field) {
+    if (!datalistEl) return;
+    const states = this._hass?.states || {};
+    const domains = field.domain
+      ? new Set(
+          (Array.isArray(field.domain) ? field.domain : [field.domain]).map((d) =>
+            String(d).toLowerCase()
+          )
+        )
+      : null;
+    const optionNodes = [];
+    for (const [entId, st] of Object.entries(states)) {
+      const dom = entId.split(".")[0].toLowerCase();
+      if (domains && !domains.has(dom)) continue;
+      const opt = document.createElement("option");
+      opt.value = entId;
+      opt.textContent = formatHaEntityName(this._hass, st, entId);
+      optionNodes.push(opt);
+    }
+    datalistEl.replaceChildren(...optionNodes);
+  }
+
+  _syncHaPickers() {
+    if (!this._rendered) return;
+    for (const field of EDITOR_SCHEMA) {
+      if (field.type !== "entity") continue;
+      const slotEl = this.shadowRoot.querySelector(`[data-picker-slot-for="${field.key}"]`);
+      if (!slotEl) continue;
+      this._mountPickerControl(slotEl, field);
+      const sel = slotEl.querySelector("ha-selector");
+      if (sel) {
+        sel.hass = this._hass;
+      } else {
+        const dl = slotEl.querySelector(`[data-datalist-for="${field.key}"]`);
+        this._populateFallbackDatalist(dl, field);
+      }
+    }
+  }
+
+  _syncControlsFromConfig() {
+    if (!this._rendered) return;
+    for (const field of EDITOR_SCHEMA) {
+      const control = this.shadowRoot.querySelector(`[data-key="${field.key}"]`);
+      if (!control) continue;
+      const val = this._config[field.key] ?? DEFAULT_CONFIG[field.key];
+      if (field.type === "boolean") {
+        control.checked = Boolean(val);
+      } else if (control.tagName === "HA-SELECTOR") {
+        if ((control.value || "") !== String(val ?? "")) {
+          control.value = String(val ?? "");
+        }
+      } else {
+        if (this.shadowRoot.activeElement !== control) {
+          control.value = String(val ?? "");
+        }
+        if (field.type === "range") {
+          control.dataset.lastStepVal = String(val ?? "");
+        }
+      }
+
+      const badge = this.shadowRoot.querySelector(`[data-badge-for="${field.key}"]`);
+      if (badge) {
+        badge.textContent =
+          field.type === "range" ? `${val}${field.unit || ""}` : String(val ?? "");
+      }
+    }
+  }
+
+  _updateField(key, value) {
+    const nextConfig = {
+      ...deepClone(this._config),
+      [key]: value,
+      type: `custom:${CARD_TAG}`,
+    };
+    this._config = nextConfig;
+    this._emitConfigChanged(nextConfig);
+  }
+
+  _resetToDefaults() {
+    const preservedCardId = this._config?.card_id || generateUniqueCardId();
+    const resetConfig = {
+      ...deepClone(DEFAULT_CONFIG),
+      type: `custom:${CARD_TAG}`,
+      card_id: preservedCardId,
+    };
+    this._config = resetConfig;
+    this._syncControlsFromConfig();
+    this._emitConfigChanged(resetConfig);
+  }
+
+  _emitConfigChanged(updatedConfig) {
+    if (this.dataset.role !== "live-editor" && this.dataset.liveDrawer !== "true") {
+      clearUserConfigOverride(this._hass, updatedConfig.card_id || "default");
+    }
+
+    this.dispatchEvent(
+      new CustomEvent("config-changed", {
+        detail: { config: deepClone(updatedConfig) },
+        bubbles: true,
+        composed: true,
+      })
+    );
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Main Bundled Lovelace Card (`<aether-noise>`)                              */
+/* -------------------------------------------------------------------------- */
+
+class AetherNoiseCard extends HTMLElement {
+  static generateCardId() {
+    return generateUniqueCardId();
+  }
+
+  static getConfigElement() {
+    return document.createElement(EDITOR_TAG);
+  }
+
+  static getStubConfig() {
+    return {
+      ...deepClone(DEFAULT_CONFIG),
+      card_id: AetherNoiseCard.generateCardId(),
+    };
+  }
+
+  constructor() {
+    super();
+    this.attachShadow({ mode: "open" });
+    this._config = deepClone(DEFAULT_CONFIG);
+    this._baseConfig = deepClone(DEFAULT_CONFIG);
+    this._baseSig = "";
+    this._localOverrideUpdatedAt = 0;
+    this._hydratedUserDataKey = null;
+    this._hydratingUserDataKey = null;
+    this._hass = null;
+    this._isPanel = false;
+    this._editPreview = false;
+    this._pickerPreviewMode = false;
+    this._drawerOpen = false;
+    this._domBuilt = false;
+    this._hapticsBound = false;
+    this._lastSelectionHaptic = 0;
+    this._pendingHaptics = new Map();
+
+    this._station = deepClone(DEFAULT_STATION_STATE);
+    this._globalAdminOnly = false;
+    this._backendHydrated = false;
+    this._wsUnsub = null;
+    this._wsSubscribing = false;
+    this._pendingMixerPatch = {};
+    this._mixerDebounceTimer = null;
+    this._selectedSpeaker = "";
+    this._selectedVolume = 0.25;
+    this._selectedDuration = "0";
+    this._statusNotice = "";
+    this._statusNoticeTone = "info";
+    this._lastMediaPlayerSig = "";
+    this._holdTimer = null;
+
+    this._rafId = null;
+    this._resizeObserver = null;
+    this._saveDebounceTimer = null;
+    this._postLayoutTimer = null;
+    this._lastTimestamp = 0;
+    this._wavePhase = 0;
+    this._boundWindowResize = () => this._handleViewportEnvironmentChange();
+    this._boundVisibilityChange = () => this._handleVisibilityChange();
+    this._resolveAssetUrl = (relPath) => resolveAssetUrl(relPath, this._hass);
+  }
+
+  set isPanel(value) {
+    const next = Boolean(value);
+    if (this._isPanel !== next) {
+      this._isPanel = next;
+      if (this.isConnected && !this._pickerPreviewMode) {
+        this._applyConfigToView();
+      }
+    }
+  }
+
+  get isPanel() {
+    return this._isPanel;
+  }
+
+  set preview(value) {
+    const next = Boolean(value);
+    if (this._editPreview !== next) {
+      this._editPreview = next;
+      if (this.isConnected && !this._pickerPreviewMode) {
+        this._handleViewportEnvironmentChange();
+      }
+    }
+  }
+
+  get preview() {
+    return this._editPreview;
+  }
+
+  setConfig(config) {
+    if (!config || typeof config !== "object") {
+      throw new Error(`${CARD_TITLE}: Invalid configuration provided.`);
+    }
+
+    const clonedIncoming = deepClone(config);
+    const resolvedCardId = clonedIncoming.card_id || this._config?.card_id || "default";
+
+    this._baseConfig = {
+      ...deepClone(DEFAULT_CONFIG),
+      ...clonedIncoming,
+      type: `custom:${CARD_TAG}`,
+      card_id: resolvedCardId,
+    };
+    const nextBaseSig = computeConfigSignature(this._baseConfig);
+    if (this._baseSig && this._baseSig !== nextBaseSig) {
+      this._hydratedUserDataKey = null;
+    }
+    this._baseSig = nextBaseSig;
+
+    const inEditDialog = this._editPreview || (this.isConnected && this._isInsideEditDialog());
+    const localEnv = inEditDialog
+      ? null
+      : readLocalConfigOverride(resolvedCardId, this._baseSig);
+    this._localOverrideUpdatedAt = localEnv ? localEnv.updated_at : 0;
+
+    this._config = {
+      ...deepClone(this._baseConfig),
+      ...(localEnv?.config || {}),
+      type: `custom:${CARD_TAG}`,
+      card_id: resolvedCardId,
+    };
+
+    if (this._config.default_speaker && !this._selectedSpeaker) {
+      this._selectedSpeaker = String(this._config.default_speaker).trim();
+    }
+
+    if (!this._domBuilt) {
+      this._buildShadowDOM();
+    }
+
+    if (this.isConnected) {
+      this._pickerPreviewMode = this._isInsideCardPicker();
+      this.dataset.pickerPreview = String(this._pickerPreviewMode);
+      if (this._pickerPreviewMode) {
+        this._applyPickerPreviewMode();
+      } else {
+        this._applyConfigToView();
+        this._hydrateUserConfigFromHass();
+        this._ensureBackendSubscription();
+      }
+    }
+
+    const liveEditor = this.shadowRoot?.querySelector('[data-role="live-editor"]');
+    if (liveEditor && typeof liveEditor.setConfig === "function") {
+      liveEditor.setConfig(this._config);
+    }
+  }
+
+  _getMediaPlayerSignature(hass) {
+    const states = hass?.states;
+    if (!states || typeof states !== "object") return "";
+    const parts = [];
+    for (const key of Object.keys(states).sort()) {
+      if (key.startsWith("media_player.")) {
+        const st = states[key];
+        parts.push(`${key}:${st?.state || ""}:${st?.attributes?.friendly_name || ""}`);
+      }
+    }
+    return parts.join("|");
+  }
+
+  set hass(hass) {
+    const prevHass = this._hass;
+    this._hass = hass;
+    const liveEditor = this.shadowRoot?.querySelector('[data-role="live-editor"]');
+    if (liveEditor) {
+      liveEditor.hass = hass;
+    }
+    if (!this.isConnected || this._pickerPreviewMode) {
+      return;
+    }
+
+    const themeChanged =
+      !prevHass ||
+      prevHass.selectedTheme !== hass?.selectedTheme ||
+      prevHass.themes?.darkMode !== hass?.themes?.darkMode;
+    if (themeChanged) {
+      this._cachedThemeColors = this._readThemeColors();
+    }
+
+    const userChanged =
+      !prevHass ||
+      prevHass.user?.id !== hass?.user?.id ||
+      prevHass.user?.is_admin !== hass?.user?.is_admin;
+    if (userChanged) {
+      this._hydrateUserConfigFromHass();
+      this._syncControlsFromStation();
+    }
+
+    const mpSig = this._getMediaPlayerSignature(hass);
+    if (mpSig !== this._lastMediaPlayerSig) {
+      this._lastMediaPlayerSig = mpSig;
+      this._syncSpeakerSelectOptions();
+      this._renderSubscriberChips();
+    }
+
+    // Fallback entity sync if WS subscription is unavailable (e.g. static cast preview)
+    const statusObj = hass?.states?.["sensor.aether_noise_status"];
+    if (statusObj && !this._backendHydrated && prevHass?.states?.["sensor.aether_noise_status"] !== statusObj) {
+      this._syncFromFallbackEntities();
+    }
+
+    this._ensureBackendSubscription();
+
+    if (this._domBuilt && String(this._isFullHeightActive()) !== this.dataset.fullscreen) {
+      this._handleViewportEnvironmentChange();
+    }
+  }
+
+  get hass() {
+    return this._hass;
+  }
+
+  getCardSize() {
+    return Math.max(1, Math.round(this._getCardHeight() / 50));
+  }
+
+  getGridOptions() {
+    return {
+      columns: 12,
+      min_columns: 6,
+      rows: 8,
+      min_rows: 5,
+    };
+  }
+
+  connectedCallback() {
+    if (!this._domBuilt) {
+      this._buildShadowDOM();
+    }
+
+    this._pickerPreviewMode = this._isInsideCardPicker();
+    this.dataset.pickerPreview = String(this._pickerPreviewMode);
+
+    if (this._pickerPreviewMode) {
+      this._applyPickerPreviewMode();
+      return;
+    }
+
+    if ((this._editPreview || this._isInsideEditDialog()) && this._baseConfig) {
+      this._localOverrideUpdatedAt = 0;
+      this._config = deepClone(this._baseConfig);
+    }
+
+    this._setupResizeObserver();
+    this._applyConfigToView();
+    this._syncSpeakerSelectOptions();
+    this._syncControlsFromStation();
+    if (typeof document === "undefined" || !document.hidden) {
+      this._startAnimationLoop();
+    }
+    this._hydrateUserConfigFromHass();
+    this._ensureBackendSubscription();
+
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this._boundVisibilityChange);
+    }
+    if (typeof window !== "undefined") {
+      window.addEventListener("resize", this._boundWindowResize, { passive: true });
+      window.requestAnimationFrame(() => {
+        if (this.isConnected && !this._pickerPreviewMode) {
+          this._handleViewportEnvironmentChange();
+        }
+      });
+      this._postLayoutTimer = setTimeout(() => {
+        this._postLayoutTimer = null;
+        if (this.isConnected && !this._pickerPreviewMode) {
+          this._handleViewportEnvironmentChange();
+        }
+      }, 150);
+    }
+  }
+
+  disconnectedCallback() {
+    this._stopAnimationLoop();
+    this._teardownBackendSubscription();
+    this._pendingHaptics.clear();
+    if (this._holdTimer) {
+      clearTimeout(this._holdTimer);
+      this._holdTimer = null;
+    }
+    if (this._mixerDebounceTimer) {
+      clearTimeout(this._mixerDebounceTimer);
+      this._mixerDebounceTimer = null;
+    }
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this._boundVisibilityChange);
+    }
+    if (typeof window !== "undefined") {
+      window.removeEventListener("resize", this._boundWindowResize);
+    }
+    if (this._postLayoutTimer) {
+      clearTimeout(this._postLayoutTimer);
+      this._postLayoutTimer = null;
+    }
+    if (this._resizeObserver) {
+      this._resizeObserver.disconnect();
+      this._resizeObserver = null;
+    }
+    if (this._saveDebounceTimer) {
+      clearTimeout(this._saveDebounceTimer);
+      this._saveDebounceTimer = null;
+      this._persistUserConfigOverride();
+    }
+  }
+
+  _handleVisibilityChange() {
+    if (!this.isConnected || this._pickerPreviewMode) return;
+    if (typeof document !== "undefined" && document.hidden) {
+      this._stopAnimationLoop();
+    } else {
+      this._lastTimestamp = performance.now();
+      this._startAnimationLoop();
+    }
+  }
+
+  /* -------------- Backend Integration WS Sync & Mutations ------------------ */
+
+  _ensureBackendSubscription() {
+    if (
+      !this.isConnected ||
+      this._pickerPreviewMode ||
+      this._wsUnsub ||
+      this._wsSubscribing ||
+      !this._hass
+    ) {
+      return;
+    }
+
+    const conn = this._hass.connection;
+    if (conn && typeof conn.subscribeMessage === "function") {
+      this._wsSubscribing = true;
+      Promise.resolve(
+        conn.subscribeMessage(
+          (payload) => {
+            this._applyBackendPayload(payload);
+          },
+          { type: `${INTEGRATION_DOMAIN}/subscribe` }
+        )
+      )
+        .then((unsub) => {
+          this._wsSubscribing = false;
+          if (!this.isConnected || this._pickerPreviewMode) {
+            if (typeof unsub === "function") {
+              Promise.resolve(unsub()).catch(() => {});
+            }
+            return;
+          }
+          this._wsUnsub = unsub;
+        })
+        .catch(() => {
+          this._wsSubscribing = false;
+          this._fetchInitialStateOnce();
+        });
+      return;
+    }
+
+    if (!this._backendHydrated && typeof this._hass.callWS === "function") {
+      this._fetchInitialStateOnce();
+    }
+  }
+
+  async _fetchInitialStateOnce() {
+    if (!this._hass || typeof this._hass.callWS !== "function" || this._backendHydrated) {
+      return;
+    }
+    try {
+      const state = await this._hass.callWS({ type: `${INTEGRATION_DOMAIN}/get_state` });
+      if (state && typeof state === "object" && state.station) {
+        this._applyBackendPayload(state);
+      }
+    } catch (_) {
+      this._syncFromFallbackEntities();
+    }
+  }
+
+  _teardownBackendSubscription() {
+    this._wsSubscribing = false;
+    if (this._wsUnsub) {
+      const fn = this._wsUnsub;
+      this._wsUnsub = null;
+      Promise.resolve(fn()).catch(() => {});
+    }
+  }
+
+  _applyBackendPayload(payload) {
+    if (!payload || typeof payload !== "object") return;
+    if (payload.global_settings && typeof payload.global_settings === "object") {
+      this._globalAdminOnly = Boolean(payload.global_settings.admin_control_only);
+    }
+    if (payload.station && typeof payload.station === "object") {
+      const nextStation = {
+        ...deepClone(DEFAULT_STATION_STATE),
+        ...deepClone(payload.station),
+      };
+      // Preserve in-flight debounced slider values so remote echoes never snap sliders mid-drag
+      for (const [k, v] of Object.entries(this._pendingMixerPatch)) {
+        nextStation[k] = v;
+      }
+      const hadHydrated = this._backendHydrated;
+      this._station = nextStation;
+      this._backendHydrated = true;
+      if (!hadHydrated && typeof nextStation.default_sleep_volume === "number") {
+        this._selectedVolume = nextStation.default_sleep_volume;
+      }
+      this._syncControlsFromStation();
+    }
+  }
+
+  _syncFromFallbackEntities() {
+    const states = this._hass?.states || {};
+    const statusSt = states["sensor.aether_noise_status"];
+    if (!statusSt) return;
+    const attrs = statusSt.attributes || {};
+    this._station = {
+      ...this._station,
+      status: statusSt.state === "broadcasting" ? "broadcasting" : "dormant",
+      is_broadcasting: statusSt.state === "broadcasting",
+      active_speakers: Array.isArray(attrs.active_speakers) ? attrs.active_speakers : [],
+      subscriber_count: Number(attrs.subscriber_count) || 0,
+      daily_seed: Number(attrs.seed) || 0,
+      noise_alpha: Number(attrs.noise_alpha) || 1.43,
+      nature_layer: String(attrs.nature_layer || this._station.nature_layer),
+    };
+    this._syncControlsFromStation();
+  }
+
+  _isControlLockedForCaller() {
+    const locked = Boolean(this._globalAdminOnly || this._config.admin_control_only);
+    if (!locked) return false;
+    return this._hass?.user?.is_admin !== true;
+  }
+
+  _queueMixerPatch(patch) {
+    if (this._isControlLockedForCaller()) {
+      this._haptic("failure");
+      this._setNotice("Station controls are locked to Home Assistant Administrators.", "warning");
+      return;
+    }
+    Object.assign(this._pendingMixerPatch, patch);
+    Object.assign(this._station, patch);
+    this._syncControlsFromStation();
+
+    if (this._mixerDebounceTimer) {
+      clearTimeout(this._mixerDebounceTimer);
+    }
+    this._mixerDebounceTimer = setTimeout(() => {
+      this._mixerDebounceTimer = null;
+      this._flushMixerPatch();
+    }, MIXER_DEBOUNCE_MS);
+  }
+
+  async _flushMixerPatch() {
+    const patch = { ...this._pendingMixerPatch };
+    this._pendingMixerPatch = {};
+    if (Object.keys(patch).length === 0) return;
+    if (!this._hass || typeof this._hass.callWS !== "function") return;
+
+    try {
+      const res = await this._hass.callWS({
+        type: `${INTEGRATION_DOMAIN}/mutate`,
+        action: "update_mixer",
+        payload: patch,
+        op_id: `${CARD_PREFIX}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      });
+      if (res?.state) {
+        this._applyBackendPayload(res.state);
+      }
+    } catch (err) {
+      this._haptic("failure");
+      this._setNotice(err?.message || "Unable to update Aether Noise mixer.", "error");
+    }
+  }
+
+  async _invokeAction(action, payload = {}, hapticKey = null) {
+    if (this._isControlLockedForCaller()) {
+      this._haptic("failure");
+      this._setNotice("Station controls are locked to Home Assistant Administrators.", "warning");
+      return;
+    }
+    if (!this._hass || typeof this._hass.callWS !== "function") {
+      this._setNotice("Home Assistant connection unavailable.", "warning");
+      return;
+    }
+    if (hapticKey) {
+      this._expectHapticConfirmation(hapticKey);
+    }
+    try {
+      const res = await this._hass.callWS({
+        type: `${INTEGRATION_DOMAIN}/mutate`,
+        action,
+        payload,
+        op_id: `${CARD_PREFIX}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      });
+      if (res?.state) {
+        this._applyBackendPayload(res.state);
+      }
+      if (hapticKey) {
+        this._confirmPendingHaptic(hapticKey, "success");
+      }
+      if (action === "preview_soundscape" && res?.meta?.preview) {
+        const p = res.meta.preview;
+        const alpha = p.effective_params?.noise_alpha ?? "--";
+        const warmth = p.effective_params?.warmth ?? "--";
+        this._setNotice(
+          `Tonight's Preview: Seed #${p.seed} · Warmth ${warmth}% (α=${alpha})`,
+          "info"
+        );
+      } else if (action === "reroll_seed" && res?.meta?.seed) {
+        this._setNotice(`Rerolled tonight's acoustic seed (#${res.meta.seed}).`, "info");
+      } else if (action === "start_speakers") {
+        this._setNotice("Sleep soundscape broadcast active on local LAN.", "success");
+      } else if (action === "stop_speakers") {
+        this._setNotice("Fading out and disarming speaker watchdog.", "info");
+      }
+    } catch (err) {
+      if (hapticKey) {
+        this._pendingHaptics.delete(hapticKey);
+      }
+      this._haptic("failure");
+      this._setNotice(err?.message || `Action '${action}' failed.`, "error");
+    }
+  }
+
+  _setNotice(text, tone = "info") {
+    this._statusNotice = String(text || "");
+    this._statusNoticeTone = tone;
+    const noticeEl = this.shadowRoot?.querySelector('[data-role="status-notice"]');
+    if (!noticeEl) return;
+    noticeEl.textContent = this._statusNotice;
+    noticeEl.dataset.tone = tone;
+    noticeEl.hidden = !this._statusNotice;
+  }
+
+  /* -------------- Card Picker, Panel & Google Cast Helpers ----------------- */
+
+  _getCardHeight() {
+    const raw = Number(this._config.card_height ?? DEFAULT_CONFIG.card_height);
+    if (!Number.isFinite(raw)) return DEFAULT_CONFIG.card_height;
+    return Math.min(860, Math.max(360, raw));
+  }
+
+  _isInsideCardPicker() {
+    let node = this;
+    while (node) {
+      const tag = node.tagName ? node.tagName.toUpperCase() : "";
+      if (tag === "HUI-CARD-PICKER" || tag.endsWith("-CARD-PICKER")) {
+        return true;
+      }
+      const root = typeof node.getRootNode === "function" ? node.getRootNode() : null;
+      if (node.parentElement) {
+        node = node.parentElement;
+      } else if (root && root !== document && root.host) {
+        node = root.host;
+      } else {
+        node = null;
+      }
+    }
+    return false;
+  }
+
+  _isInsideEditDialog() {
+    let node = this;
+    while (node) {
+      const tag = node.tagName ? node.tagName.toUpperCase() : "";
+      if (tag === "HUI-DIALOG-EDIT-CARD" || tag === "HA-DIALOG" || tag === "HUI-CARD-PREVIEW") {
+        return true;
+      }
+      const root = typeof node.getRootNode === "function" ? node.getRootNode() : null;
+      if (node.parentElement) {
+        node = node.parentElement;
+      } else if (root && root !== document && root.host) {
+        node = root.host;
+      } else {
+        node = null;
+      }
+    }
+    return false;
+  }
+
+  _isFullHeightActive() {
+    if (this._pickerPreviewMode || this._editPreview || this._isInsideEditDialog()) {
+      return false;
+    }
+
+    const mode = this._config.height_mode || "auto";
+    if (mode === "fullscreen") return true;
+    if (mode === "fixed") return false;
+
+    if (this._isPanel || this.hasAttribute("ispanel")) {
+      return true;
+    }
+
+    let node = this;
+    while (node) {
+      if (node !== this && node.isPanel === true) {
+        return true;
+      }
+      const tag = node.tagName ? node.tagName.toUpperCase() : "";
+      if (tag === "HUI-PANEL-VIEW" || tag === "HC-LOVELACE" || tag === "HC-MAIN") {
+        return true;
+      }
+      const root = typeof node.getRootNode === "function" ? node.getRootNode() : null;
+      if (node.parentElement) {
+        node = node.parentElement;
+      } else if (root && root !== document && root.host) {
+        node = root.host;
+      } else {
+        node = null;
+      }
+    }
+
+    if (typeof document !== "undefined" && document.querySelector?.("hc-main, hc-lovelace")) {
+      return true;
+    }
+
+    const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
+    if (ua.includes("CrKey") || ua.includes("Fuchsia")) {
+      return true;
+    }
+
+    return false;
+  }
+
+  _applyFullscreenHeight(viewport) {
+    const fullHeight = this._isFullHeightActive();
+    this.dataset.fullscreen = String(fullHeight);
+    if (!viewport) return;
+
+    if (!fullHeight) {
+      viewport.style.height = `${this._getCardHeight()}px`;
+      return;
+    }
+
+    viewport.style.height = "";
+
+    if (this.isConnected && typeof window !== "undefined" && window.innerHeight > 0) {
+      const hostRect = this.getBoundingClientRect();
+      const pageTop = hostRect.top + (window.scrollY || 0);
+      if (hostRect.width > 0 && pageTop >= 0 && pageTop <= 160) {
+        const exactH = Math.max(240, Math.floor(window.innerHeight - pageTop));
+        viewport.style.height = `${exactH}px`;
+      }
+    }
+  }
+
+  _applyPickerPreviewMode() {
+    if (!this._domBuilt) return;
+    this._stopAnimationLoop();
+    this._teardownBackendSubscription();
+    this.dataset.fullscreen = "false";
+    const viewport = this.shadowRoot.querySelector('[data-role="viewport"]');
+    if (viewport) {
+      viewport.style.height = "180px";
+    }
+    const pickerTitle = this.shadowRoot.querySelector('[data-role="picker-title"]');
+    if (pickerTitle) {
+      pickerTitle.textContent = this._config.title || CARD_TITLE;
+    }
+  }
+
+  _handleViewportEnvironmentChange() {
+    if (!this._domBuilt || this._pickerPreviewMode) return;
+    const viewport = this.shadowRoot?.querySelector('[data-role="viewport"]');
+    this._applyFullscreenHeight(viewport);
+    if (typeof this._resizeCanvasNow === "function") {
+      this._resizeCanvasNow();
+    }
+  }
+
+  /* ------------------ Companion App Haptics (`window` event) --------------- */
+
+  _initHaptics() {
+    if (this._hapticsBound || !this.shadowRoot) return;
+    this._hapticsBound = true;
+    this.shadowRoot.addEventListener(
+      "click",
+      (e) => {
+        if (e.__forgeHapticHandled) return;
+        const el = e.composedPath().find((n) => n?.dataset?.haptic);
+        if (!el || isHapticTargetDisabled(el)) return;
+        e.__forgeHapticHandled = true;
+        this._haptic(el.dataset.haptic);
+      },
+      { capture: true }
+    );
+  }
+
+  _haptic(type = "light") {
+    if (this._config?.haptics === false) return;
+    if (this._pickerPreviewMode) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    if (!VALID_HAPTIC_TYPES.has(type)) return;
+    if (type === "selection") {
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      if (now - (this._lastSelectionHaptic || 0) < HAPTIC_SELECTION_THROTTLE_MS) return;
+      this._lastSelectionHaptic = now;
+    }
+    dispatchCompanionHaptic(type);
+  }
+
+  _expectHapticConfirmation(actionKey = "default", ttlMs = HAPTIC_PENDING_DEFAULT_TTL_MS) {
+    if (!actionKey || this._config?.haptics === false) return;
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    this._pendingHaptics.set(
+      actionKey,
+      now + Math.max(250, Number(ttlMs) || HAPTIC_PENDING_DEFAULT_TTL_MS)
+    );
+  }
+
+  _confirmPendingHaptic(actionKey = "default", type = "success") {
+    const expiresAt = this._pendingHaptics.get(actionKey);
+    if (!expiresAt) return false;
+    this._pendingHaptics.delete(actionKey);
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    if (now <= expiresAt) {
+      this._haptic(type);
+      return true;
+    }
+    return false;
+  }
+
+  /* ------------------------------ DOM & Events ----------------------------- */
+
+  _buildShadowDOM() {
+    this.shadowRoot.innerHTML = `
+      <style>
+        :host {
+          display: block;
+          min-width: 0;
+          --an-primary: var(--primary-color, #03a9f4);
+          --an-on-primary: var(--text-primary-color, #ffffff);
+          --an-bg: var(--ha-card-background, var(--card-background-color, #ffffff));
+          --an-surface: var(--secondary-background-color, #f5f5f5);
+          --an-text: var(--primary-text-color, #212121);
+          --an-muted: var(--secondary-text-color, #727272);
+          --an-disabled: var(--disabled-text-color, #bdbdbd);
+          --an-border: var(--ha-card-border-color, var(--divider-color, rgba(0, 0, 0, 0.12)));
+          --an-icon: var(--state-icon-color, #44739e);
+          --an-success: var(--success-color, #43a047);
+          --an-warning: var(--warning-color, #ffa600);
+          --an-error: var(--error-color, #db4437);
+          font-family: var(--ha-font-family-body, var(--paper-font-body1_-_font-family, Roboto, Noto, system-ui, -apple-system, sans-serif));
+        }
+        [hidden] {
+          display: none !important;
+        }
+        :host([data-fullscreen="true"]) {
+          display: block;
+          width: 100%;
+          height: 100%;
+        }
+        ha-card {
+          position: relative;
+          overflow: hidden;
+          min-width: 0;
+          min-height: 180px;
+          border-radius: var(--ha-card-border-radius, 12px);
+          background: var(--an-bg);
+          color: var(--an-text);
+          box-sizing: border-box;
+        }
+        :host([data-fullscreen="true"]) ha-card {
+          width: 100%;
+          height: 100%;
+          border-radius: 0;
+          border: none;
+          box-shadow: none;
+        }
+        .viewport {
+          position: relative;
+          width: 100%;
+          height: 620px;
+          display: flex;
+          flex-direction: column;
+          overflow: hidden;
+          box-sizing: border-box;
+        }
+        :host([data-fullscreen="true"]) .viewport {
+          width: 100%;
+          height: calc(100vh - var(--header-height, 0px));
+          height: calc(100dvh - var(--header-height, 0px));
+          min-height: 100%;
+        }
+        :host([data-picker-preview="true"]) .viewport {
+          height: 180px !important;
+          min-height: 180px;
+        }
+        :host([data-picker-preview="true"]) .console-shell,
+        :host([data-picker-preview="true"]) .settings-gear-btn {
+          display: none !important;
+        }
+        .picker-preview {
+          display: none;
+          position: absolute;
+          inset: 0;
+          background: var(--an-bg);
+          color: var(--an-primary);
+          pointer-events: none;
+        }
+        :host([data-picker-preview="true"]) .picker-preview {
+          display: flex;
+        }
+        .picker-preview svg {
+          width: 100%;
+          height: 100%;
+          display: block;
+        }
+        .picker-badge {
+          position: absolute;
+          inset-inline-start: 14px;
+          bottom: 12px;
+          max-width: calc(100% - 28px);
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          padding: 4px 10px;
+          border-radius: 999px;
+          background: var(--an-surface);
+          background: color-mix(in srgb, var(--an-primary) 12%, var(--an-bg));
+          border: 1px solid var(--an-border);
+          color: var(--an-text);
+          font-size: 12px;
+          font-weight: 600;
+        }
+        .console-shell {
+          flex: 1;
+          min-height: 0;
+          min-width: 0;
+          display: flex;
+          flex-direction: column;
+        }
+        .header-bar {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          padding: 10px 52px 6px 14px;
+          min-width: 0;
+        }
+        .title-group {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          min-width: 0;
+        }
+        .station-icon {
+          width: 20px;
+          height: 20px;
+          flex-shrink: 0;
+          color: var(--an-primary);
+        }
+        .title-text {
+          font-size: 15.5px;
+          font-weight: 600;
+          color: var(--ha-card-header-color, var(--an-text));
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .status-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          padding: 3px 9px;
+          border-radius: 999px;
+          font-size: 11px;
+          font-weight: 600;
+          white-space: nowrap;
+          flex-shrink: 0;
+          background: var(--an-surface);
+          border: 1px solid var(--an-border);
+          color: var(--an-muted);
+        }
+        .status-pill[data-status="broadcasting"] {
+          background: color-mix(in srgb, var(--an-success) 14%, var(--an-bg));
+          border-color: color-mix(in srgb, var(--an-success) 38%, transparent);
+          color: var(--an-success);
+        }
+        .status-pill[data-status="lifeboat"] {
+          background: color-mix(in srgb, var(--an-warning) 16%, var(--an-bg));
+          border-color: color-mix(in srgb, var(--an-warning) 44%, transparent);
+          color: var(--an-warning);
+        }
+        .status-dot {
+          width: 7px;
+          height: 7px;
+          border-radius: 50%;
+          background: currentColor;
+        }
+        .visualizer-wrap {
+          position: relative;
+          height: 52px;
+          margin: 0 14px 7px;
+          border-radius: 10px;
+          overflow: hidden;
+          border: 1px solid var(--an-border);
+          background: var(--an-surface);
+          flex-shrink: 0;
+        }
+        .visualizer-wrap canvas {
+          display: block;
+          width: 100%;
+          height: 100%;
+        }
+        .console-scroll {
+          flex: 1;
+          min-height: 0;
+          min-width: 0;
+          overflow-y: auto;
+          overflow-x: hidden;
+          padding: 0 14px 10px;
+          display: flex;
+          flex-direction: column;
+          gap: 8px;
+        }
+        .section-card {
+          background: var(--an-surface);
+          border: 1px solid var(--an-border);
+          border-radius: 10px;
+          padding: 8px 10px;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          min-width: 0;
+        }
+        .row-between {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          min-width: 0;
+        }
+        .section-label {
+          font-size: 11.5px;
+          font-weight: 600;
+          letter-spacing: 0.02em;
+          text-transform: uppercase;
+          color: var(--an-muted);
+        }
+        .metric-pill {
+          font-variant-numeric: tabular-nums;
+          font-size: 11.5px;
+          font-weight: 600;
+          padding: 2px 7px;
+          border-radius: 999px;
+          background: color-mix(in srgb, var(--an-primary) 13%, var(--an-bg));
+          color: var(--an-text);
+          white-space: nowrap;
+        }
+        .pill-group {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 5px;
+          min-width: 0;
+        }
+        .choice-btn {
+          appearance: none;
+          border: 1px solid var(--an-border);
+          background: var(--an-bg);
+          color: var(--an-text);
+          border-radius: 999px;
+          padding: 4px 9px;
+          font-size: 11.5px;
+          font-weight: 500;
+          cursor: pointer;
+          transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+        }
+        .choice-btn[aria-pressed="true"] {
+          background: var(--an-primary);
+          border-color: var(--an-primary);
+          color: var(--an-on-primary);
+          font-weight: 600;
+        }
+        .slider-row {
+          display: grid;
+          grid-template-columns: minmax(76px, auto) 1fr auto;
+          align-items: center;
+          gap: 8px;
+          min-width: 0;
+        }
+        .slider-label {
+          font-size: 12px;
+          font-weight: 500;
+          color: var(--an-text);
+          white-space: nowrap;
+        }
+        input[type="range"] {
+          width: 100%;
+          min-width: 0;
+          margin: 0;
+          accent-color: var(--an-primary);
+          cursor: pointer;
+        }
+        select.compact-select {
+          width: 100%;
+          min-width: 0;
+          box-sizing: border-box;
+          padding: 6px 8px;
+          border-radius: 8px;
+          border: 1px solid var(--an-border);
+          background: var(--an-bg);
+          color: var(--an-text);
+          font-size: 12px;
+          outline: none;
+        }
+        .speaker-grid {
+          display: grid;
+          grid-template-columns: 1fr auto;
+          gap: 6px;
+          min-width: 0;
+        }
+        .action-row {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+          align-items: center;
+        }
+        .btn-primary,
+        .btn-secondary,
+        .btn-danger {
+          appearance: none;
+          border-radius: 8px;
+          padding: 6px 11px;
+          font-size: 12px;
+          font-weight: 600;
+          cursor: pointer;
+          border: 1px solid transparent;
+          transition: opacity 0.15s ease, background-color 0.15s ease;
+        }
+        .btn-primary {
+          background: var(--an-primary);
+          color: var(--an-on-primary);
+          flex: 1;
+          min-width: 108px;
+        }
+        .btn-secondary {
+          background: var(--an-bg);
+          border-color: var(--an-border);
+          color: var(--an-text);
+        }
+        .btn-danger {
+          background: color-mix(in srgb, var(--an-error) 12%, var(--an-bg));
+          border-color: color-mix(in srgb, var(--an-error) 42%, transparent);
+          color: var(--an-error);
+        }
+        .btn-primary:disabled,
+        .btn-secondary:disabled,
+        .btn-danger:disabled,
+        .choice-btn:disabled {
+          opacity: 0.48;
+          cursor: not-allowed;
+        }
+        .active-chips {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+          min-width: 0;
+        }
+        .speaker-chip {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          max-width: 100%;
+          padding: 3px 6px 3px 9px;
+          border-radius: 999px;
+          background: var(--an-bg);
+          border: 1px solid var(--an-border);
+          font-size: 11.5px;
+          color: var(--an-text);
+        }
+        .speaker-chip-name {
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+          cursor: pointer;
+        }
+        .chip-stop-btn {
+          appearance: none;
+          border: none;
+          background: var(--an-surface);
+          color: var(--an-muted);
+          width: 20px;
+          height: 20px;
+          border-radius: 50%;
+          font-size: 13px;
+          line-height: 1;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+        }
+        .chip-stop-btn:hover {
+          color: var(--an-error);
+        }
+        .diag-strip {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+          align-items: center;
+          justify-content: space-between;
+          padding-top: 2px;
+          font-size: 11px;
+          color: var(--an-muted);
+        }
+        .status-notice {
+          font-size: 11.5px;
+          padding: 5px 9px;
+          border-radius: 8px;
+          background: var(--an-surface);
+          border: 1px solid var(--an-border);
+          color: var(--an-text);
+        }
+        .status-notice[data-tone="warning"] {
+          border-color: color-mix(in srgb, var(--an-warning) 45%, transparent);
+          color: var(--an-warning);
+        }
+        .status-notice[data-tone="error"] {
+          border-color: color-mix(in srgb, var(--an-error) 45%, transparent);
+          color: var(--an-error);
+        }
+        .status-notice[data-tone="success"] {
+          border-color: color-mix(in srgb, var(--an-success) 45%, transparent);
+          color: var(--an-success);
+        }
+        .choice-btn:focus-visible,
+        .btn-primary:focus-visible,
+        .btn-secondary:focus-visible,
+        .btn-danger:focus-visible,
+        .chip-stop-btn:focus-visible,
+        .speaker-chip-name:focus-visible,
+        select.compact-select:focus-visible,
+        input[type="range"]:focus-visible,
+        .settings-gear-btn:focus-visible,
+        .drawer-close-btn:focus-visible {
+          outline: 2px solid var(--an-primary);
+          outline-offset: 2px;
+        }
+        .settings-gear-btn {
+          position: absolute;
+          top: 10px;
+          inset-inline-end: 12px;
+          z-index: 5;
+          width: 34px;
+          height: 34px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          border: 1px solid var(--an-border);
+          border-radius: 50%;
+          background: var(--an-bg);
+          background: color-mix(in srgb, var(--an-bg) 86%, transparent);
+          color: var(--an-muted);
+          cursor: pointer;
+          opacity: 0.68;
+          transition: opacity 0.2s ease, transform 0.2s ease, background-color 0.2s ease, color 0.2s ease;
+        }
+        ha-card:hover .settings-gear-btn,
+        .settings-gear-btn:focus-visible,
+        .settings-gear-btn[data-active="true"] {
+          opacity: 1;
+          color: var(--an-text);
+          background: var(--an-surface);
+        }
+        .settings-gear-btn:hover {
+          transform: rotate(24deg);
+        }
+        .settings-gear-btn svg {
+          width: 17px;
+          height: 17px;
+          fill: currentColor;
+        }
+        .drawer-backdrop {
+          position: absolute;
+          inset: 0;
+          z-index: 10;
+          background: rgba(0, 0, 0, 0.45);
+          opacity: 0;
+          pointer-events: none;
+          transition: opacity 0.2s ease;
+        }
+        .drawer-backdrop[data-open="true"] {
+          opacity: 1;
+          pointer-events: auto;
+        }
+        .settings-drawer {
+          position: absolute;
+          top: 0;
+          inset-inline-end: 0;
+          bottom: 0;
+          z-index: 11;
+          width: min(320px, 88%);
+          max-height: 100%;
+          box-sizing: border-box;
+          display: flex;
+          flex-direction: column;
+          background: var(--an-bg);
+          color: var(--an-text);
+          border-inline-start: 1px solid var(--an-border);
+          box-shadow: none;
+          pointer-events: none;
+          visibility: hidden;
+          transform: translateX(102%);
+          transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0.22s;
+        }
+        .settings-drawer[data-open="true"] {
+          transform: translateX(0);
+          box-shadow: -8px 0 28px rgba(0, 0, 0, 0.2);
+          pointer-events: auto;
+          visibility: visible;
+          transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0s;
+        }
+        .drawer-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          padding: 12px 14px;
+          border-bottom: 1px solid var(--an-border);
+        }
+        .drawer-title {
+          font-size: 14px;
+          font-weight: 600;
+          color: var(--an-text);
+        }
+        .drawer-close-btn {
+          appearance: none;
+          border: 1px solid var(--an-border);
+          background: transparent;
+          color: var(--an-muted);
+          font-size: 18px;
+          line-height: 1;
+          padding: 4px 8px;
+          border-radius: 6px;
+          cursor: pointer;
+        }
+        .drawer-close-btn:hover {
+          color: var(--an-text);
+          background: var(--an-surface);
+        }
+        .drawer-body {
+          flex: 1;
+          overflow-y: auto;
+          padding: 12px 14px 16px;
+        }
+      </style>
+      <ha-card>
+        <div class="viewport" data-role="viewport">
+          <div class="picker-preview" data-role="picker-preview" aria-hidden="true">
+            <svg viewBox="0 0 400 180" preserveAspectRatio="none">
+              <path d="M0,104 C68,74 132,126 200,96 C268,66 332,118 400,88 L400,180 L0,180 Z" fill="currentColor" opacity="0.14"/>
+              <path d="M0,122 C75,98 145,142 215,114 C285,86 345,130 400,108 L400,180 L0,180 Z" fill="currentColor" opacity="0.22"/>
+              <path d="M24,78 Q104,48 188,78 T376,74" fill="none" stroke="currentColor" stroke-width="2.5" opacity="0.55"/>
+            </svg>
+            <div class="picker-badge" data-role="picker-title">Aether Noise</div>
+          </div>
+
+          <div class="console-shell" data-role="console-shell">
+            <header class="header-bar" data-role="header-bar">
+              <div class="title-group">
+                <svg class="station-icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path fill="currentColor" d="M22,12L20,13L19,14L18,13L17,16L16,13L15,21L14,13L13,15L12,13L11,17L10,13L9,22L8,13L7,19L6,13L5,14L4,13L2,12L4,11L5,10L6,11L7,5L8,11L9,2L10,11L11,7L12,11L13,9L14,11L15,3L16,11L17,8L18,11L19,10L20,11L22,12Z"/>
+                </svg>
+                <span class="title-text" data-role="title-text"></span>
+              </div>
+              <div class="status-pill" data-role="status-pill" data-status="dormant">
+                <span class="status-dot"></span>
+                <span data-role="status-label">Dormant</span>
+              </div>
+            </header>
+
+            <div class="visualizer-wrap" data-role="visualizer-wrap">
+              <canvas data-role="canvas"></canvas>
+            </div>
+
+            <div class="console-scroll">
+              <div class="status-notice" data-role="status-notice" hidden></div>
+
+              <section class="section-card" aria-label="Three Layer Sleep Mixer">
+                <div class="row-between">
+                  <span class="section-label">1. Masking Bed</span>
+                  <span class="metric-pill" data-role="warmth-badge">65%</span>
+                </div>
+                <div class="pill-group" data-role="base-type-pills"></div>
+                <div class="slider-row">
+                  <label class="slider-label" for="an-warmth">Warmth</label>
+                  <input id="an-warmth" type="range" min="0" max="100" step="1" data-role="warmth-slider" aria-label="Warmth" />
+                  <span class="metric-pill" data-role="alpha-badge">α 1.43</span>
+                </div>
+
+                <div class="row-between">
+                  <span class="section-label">2. Organic Nature</span>
+                  <span class="metric-pill" data-role="nature-badge">35%</span>
+                </div>
+                <div class="pill-group" data-role="nature-pills"></div>
+                <div class="slider-row">
+                  <label class="slider-label" for="an-nature-mix">Nature Mix</label>
+                  <input id="an-nature-mix" type="range" min="0" max="100" step="1" data-role="nature-slider" aria-label="Nature Mix" />
+                  <span class="metric-pill" data-role="nature-layer-badge">Ocean</span>
+                </div>
+
+                <div class="row-between">
+                  <label class="section-label" for="an-sleep-freq">3. Monaural Frequency (25% Cap)</label>
+                  <span class="metric-pill" data-role="freq-badge">15.0%</span>
+                </div>
+                <div class="speaker-grid">
+                  <select id="an-sleep-freq" class="compact-select" data-role="freq-select" aria-label="Monaural Sleep Frequency"></select>
+                  <button type="button" class="btn-secondary" data-role="reroll-btn" data-haptic="light" aria-label="Reroll Tonight's Seed">
+                    Reroll Seed
+                  </button>
+                </div>
+                <div class="slider-row">
+                  <label class="slider-label" for="an-freq-level">Level</label>
+                  <input id="an-freq-level" type="range" min="0" max="25" step="0.5" data-role="freq-slider" aria-label="Monaural Frequency Level" />
+                  <span class="metric-pill">Max 25%</span>
+                </div>
+                <div class="slider-row">
+                  <label class="slider-label" for="an-drift">Telemetry</label>
+                  <input id="an-drift" type="range" min="0" max="100" step="1" data-role="drift-slider" aria-label="Telemetry Drift" />
+                  <span class="metric-pill" data-role="drift-badge">40%</span>
+                </div>
+                <div class="action-row">
+                  <button type="button" class="btn-secondary" data-role="preview-btn" data-haptic="light" aria-label="Preview Tonight's Soundscape">
+                    Preview Tonight's Soundscape
+                  </button>
+                </div>
+              </section>
+
+              <section class="section-card" aria-label="Multi-Room Speaker Broadcast">
+                <div class="row-between">
+                  <span class="section-label">Local LAN Speaker Stream</span>
+                  <span class="metric-pill" data-role="vol-badge">Vol 25%</span>
+                </div>
+                <div class="speaker-grid">
+                  <select class="compact-select" data-role="speaker-select" aria-label="Target Media Player Speaker"></select>
+                  <select class="compact-select" data-role="duration-select" aria-label="Sleep Timer Duration"></select>
+                </div>
+                <div class="slider-row">
+                  <label class="slider-label" for="an-sleep-vol">Sleep Ceiling</label>
+                  <input id="an-sleep-vol" type="range" min="0.05" max="0.60" step="0.01" data-role="vol-slider" aria-label="Sleep Volume Ceiling" />
+                  <span class="metric-pill" data-role="watchdog-badge">Strict</span>
+                </div>
+                <div class="action-row">
+                  <button type="button" class="btn-primary" data-role="start-btn" data-haptic="light" aria-label="Start Sleep Soundscape">
+                    Tune In Speaker
+                  </button>
+                  <button type="button" class="btn-danger" data-role="stop-all-btn" data-haptic="heavy" aria-label="Stop All Speakers">
+                    Stop All
+                  </button>
+                </div>
+                <div class="active-chips" data-role="subscriber-chips"></div>
+              </section>
+
+              <div class="diag-strip" data-role="diag-strip">
+                <span data-role="diag-seed">Seed: --</span>
+                <span data-role="diag-buffer">Buffer: 0.0 s</span>
+                <span data-role="diag-reconnects">Reconnects: 0</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          class="settings-gear-btn"
+          data-role="settings-gear"
+          data-haptic="light"
+          aria-label="Card Settings"
+          title="Card Settings"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.05.3-.07.62-.07.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.03-1.58ZM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2Z"/>
+          </svg>
+        </button>
+
+        <div class="drawer-backdrop" data-role="drawer-backdrop"></div>
+        <aside
+          class="settings-drawer"
+          data-role="settings-drawer"
+          data-open="false"
+          aria-label="Card Settings Drawer"
+        >
+          <div class="drawer-header">
+            <span class="drawer-title">Settings</span>
+            <button
+              type="button"
+              class="drawer-close-btn"
+              data-role="settings-close"
+              data-haptic="light"
+              aria-label="Close Settings"
+            >
+              &times;
+            </button>
+          </div>
+          <div class="drawer-body" data-role="drawer-body"></div>
+        </aside>
+      </ha-card>
+    `;
+
+    this._initHaptics();
+    this._populateStaticChoiceControls();
+    this._bindInteractiveEvents();
+    this._domBuilt = true;
+  }
+
+  _populateStaticChoiceControls() {
+    const baseGroup = this.shadowRoot.querySelector('[data-role="base-type-pills"]');
+    for (const item of BASE_TYPE_CHOICES) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "choice-btn";
+      btn.dataset.choiceValue = item.value;
+      btn.dataset.haptic = "light";
+      btn.setAttribute("aria-pressed", "false");
+      btn.textContent = item.label;
+      btn.addEventListener("click", () => {
+        this._queueMixerPatch({ base_type: item.value });
+      });
+      baseGroup.appendChild(btn);
+    }
+
+    const natureGroup = this.shadowRoot.querySelector('[data-role="nature-pills"]');
+    for (const item of NATURE_LAYER_CHOICES) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "choice-btn";
+      btn.dataset.choiceValue = item.value;
+      btn.dataset.haptic = "light";
+      btn.setAttribute("aria-pressed", "false");
+      btn.textContent = item.label;
+      btn.addEventListener("click", () => {
+        this._queueMixerPatch({ nature_layer: item.value });
+      });
+      natureGroup.appendChild(btn);
+    }
+
+    const freqSelect = this.shadowRoot.querySelector('[data-role="freq-select"]');
+    for (const item of SLEEP_FREQ_CHOICES) {
+      const opt = document.createElement("option");
+      opt.value = item.value;
+      opt.textContent = item.label;
+      freqSelect.appendChild(opt);
+    }
+
+    const durSelect = this.shadowRoot.querySelector('[data-role="duration-select"]');
+    for (const item of DURATION_CHOICES) {
+      const opt = document.createElement("option");
+      opt.value = item.value;
+      opt.textContent = item.label;
+      durSelect.appendChild(opt);
+    }
+    durSelect.value = this._selectedDuration;
+  }
+
+  _bindInteractiveEvents() {
+    const gearBtn = this.shadowRoot.querySelector('[data-role="settings-gear"]');
+    const closeBtn = this.shadowRoot.querySelector('[data-role="settings-close"]');
+    const backdrop = this.shadowRoot.querySelector('[data-role="drawer-backdrop"]');
+
+    gearBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      this._toggleDrawer(!this._drawerOpen);
+    });
+    closeBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      this._toggleDrawer(false);
+    });
+    backdrop.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      this._toggleDrawer(false);
+    });
+    this.shadowRoot.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape" && this._drawerOpen) {
+        ev.stopPropagation();
+        this._toggleDrawer(false);
+      }
+    });
+
+    const bindRange = (role, paramKey, capWarnAt = null) => {
+      const slider = this.shadowRoot.querySelector(`[data-role="${role}"]`);
+      slider.addEventListener("input", () => {
+        const val = Number(slider.value);
+        if (String(val) !== slider.dataset.lastStep) {
+          slider.dataset.lastStep = String(val);
+          if (capWarnAt !== null && val >= capWarnAt) {
+            this._haptic("warning");
+          } else {
+            this._haptic("selection");
+          }
+        }
+        this._queueMixerPatch({ [paramKey]: val });
+      });
+    };
+
+    bindRange("warmth-slider", "warmth");
+    bindRange("nature-slider", "nature_mix");
+    bindRange("freq-slider", "frequency_level", 25);
+    bindRange("drift-slider", "telemetry_drift");
+
+    const freqSelect = this.shadowRoot.querySelector('[data-role="freq-select"]');
+    freqSelect.addEventListener("change", () => {
+      this._haptic("selection");
+      this._queueMixerPatch({ sleep_frequency: freqSelect.value });
+    });
+
+    const speakerSelect = this.shadowRoot.querySelector('[data-role="speaker-select"]');
+    speakerSelect.addEventListener("change", () => {
+      this._haptic("selection");
+      this._selectedSpeaker = speakerSelect.value;
+    });
+
+    const durationSelect = this.shadowRoot.querySelector('[data-role="duration-select"]');
+    durationSelect.addEventListener("change", () => {
+      this._haptic("selection");
+      this._selectedDuration = durationSelect.value;
+    });
+
+    const volSlider = this.shadowRoot.querySelector('[data-role="vol-slider"]');
+    const volBadge = this.shadowRoot.querySelector('[data-role="vol-badge"]');
+    volSlider.addEventListener("input", () => {
+      const val = Number(volSlider.value);
+      this._selectedVolume = val;
+      volBadge.textContent = `Vol ${Math.round(val * 100)}%`;
+      if (String(val) !== volSlider.dataset.lastStep) {
+        volSlider.dataset.lastStep = String(val);
+        this._haptic("selection");
+      }
+    });
+
+    this.shadowRoot.querySelector('[data-role="reroll-btn"]').addEventListener("click", () => {
+      this._invokeAction("reroll_seed", {}, "reroll");
+    });
+
+    this.shadowRoot.querySelector('[data-role="preview-btn"]').addEventListener("click", () => {
+      this._invokeAction("preview_soundscape", {});
+    });
+
+    this.shadowRoot.querySelector('[data-role="start-btn"]').addEventListener("click", () => {
+      const target = this._selectedSpeaker || this._config.default_speaker || "";
+      if (!target) {
+        this._haptic("warning");
+        this._setNotice("Select a target media_player speaker first.", "warning");
+        return;
+      }
+      const dur = Number(this._selectedDuration) || 0;
+      this._invokeAction(
+        "start_speakers",
+        {
+          entity_ids: [target],
+          sleep_volume: Number(this._selectedVolume) || 0.25,
+          duration_minutes: dur,
+        },
+        "start"
+      );
+    });
+
+    this.shadowRoot.querySelector('[data-role="stop-all-btn"]').addEventListener("click", () => {
+      this._invokeAction("stop_speakers", { fade_out_seconds: 5 });
+    });
+  }
+
+  _syncSpeakerSelectOptions() {
+    if (!this._domBuilt) return;
+    const select = this.shadowRoot.querySelector('[data-role="speaker-select"]');
+    if (!select) return;
+
+    const states = this._hass?.states || {};
+    const speakerIds = Object.keys(states)
+      .filter((eid) => eid.startsWith("media_player."))
+      .sort();
+
+    const preferred =
+      (this._selectedSpeaker && states[this._selectedSpeaker] ? this._selectedSpeaker : "") ||
+      (this._config.default_speaker && states[this._config.default_speaker]
+        ? this._config.default_speaker
+        : "") ||
+      speakerIds[0] ||
+      "";
+    this._selectedSpeaker = preferred;
+
+    const options = [];
+    if (speakerIds.length === 0) {
+      const emptyOpt = document.createElement("option");
+      emptyOpt.value = "";
+      emptyOpt.textContent = "No media_player detected";
+      options.push(emptyOpt);
+    } else {
+      for (const eid of speakerIds) {
+        const st = states[eid];
+        const opt = document.createElement("option");
+        opt.value = eid;
+        const name = formatHaEntityName(this._hass, st, eid);
+        const stLabel = formatHaEntityState(this._hass, st);
+        opt.textContent = `${name} (${stLabel})`;
+        options.push(opt);
+      }
+    }
+
+    if (this.shadowRoot.activeElement !== select) {
+      select.replaceChildren(...options);
+      select.value = preferred;
+    }
+  }
+
+  _syncControlsFromStation() {
+    if (!this._domBuilt) return;
+    const st = this._station || DEFAULT_STATION_STATE;
+    const locked = this._isControlLockedForCaller();
+
+    const statusPill = this.shadowRoot.querySelector('[data-role="status-pill"]');
+    const statusLabel = this.shadowRoot.querySelector('[data-role="status-label"]');
+    if (statusPill && statusLabel) {
+      if (st.is_broadcasting && st.lifeboat_active) {
+        statusPill.dataset.status = "lifeboat";
+        statusLabel.textContent = "Lifeboat Loop Active";
+      } else if (st.is_broadcasting) {
+        statusPill.dataset.status = "broadcasting";
+        statusLabel.textContent = `Broadcasting · ${st.subscriber_count || 0} Room${
+          st.subscriber_count === 1 ? "" : "s"
+        }`;
+      } else {
+        statusPill.dataset.status = "dormant";
+        statusLabel.textContent = "Dormant (0% DSP)";
+      }
+    }
+
+    for (const btn of this.shadowRoot.querySelectorAll('[data-role="base-type-pills"] .choice-btn')) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.choiceValue === st.base_type));
+      btn.disabled = locked;
+    }
+    for (const btn of this.shadowRoot.querySelectorAll('[data-role="nature-pills"] .choice-btn')) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.choiceValue === st.nature_layer));
+      btn.disabled = locked;
+    }
+
+    const syncInput = (role, val) => {
+      const el = this.shadowRoot.querySelector(`[data-role="${role}"]`);
+      if (!el) return;
+      el.disabled = locked;
+      if (this.shadowRoot.activeElement !== el) {
+        el.value = String(val);
+      }
+    };
+
+    syncInput("warmth-slider", st.warmth);
+    syncInput("nature-slider", st.nature_mix);
+    syncInput("freq-slider", Math.min(25, Number(st.frequency_level) || 0));
+    syncInput("drift-slider", st.telemetry_drift);
+    syncInput("freq-select", st.sleep_frequency);
+    syncInput("vol-slider", this._selectedVolume);
+
+    const setBadge = (role, text) => {
+      const el = this.shadowRoot.querySelector(`[data-role="${role}"]`);
+      if (el) el.textContent = text;
+    };
+
+    const natureChoice = NATURE_LAYER_CHOICES.find((c) => c.value === st.nature_layer);
+    setBadge("warmth-badge", `${Math.round(Number(st.warmth) || 0)}%`);
+    setBadge("alpha-badge", `α ${Number(st.noise_alpha ?? 1.43).toFixed(2)}`);
+    setBadge("nature-badge", `${Math.round(Number(st.nature_mix) || 0)}%`);
+    setBadge("nature-layer-badge", natureChoice ? natureChoice.label : "Ocean");
+    setBadge("drift-badge", `${Math.round(Number(st.telemetry_drift) || 0)}%`);
+    setBadge("freq-badge", `${Number(st.frequency_level || 0).toFixed(1)}%`);
+    setBadge("vol-badge", `Vol ${Math.round((Number(this._selectedVolume) || 0.25) * 100)}%`);
+    setBadge(
+      "watchdog-badge",
+      st.watchdog_mode === "aggressive" ? "Aggressive" : "Strict"
+    );
+
+    setBadge("diag-seed", `Seed: ${st.daily_seed ? `#${st.daily_seed}` : "Auto"}`);
+    setBadge(
+      "diag-buffer",
+      `Buffer: ${Number(st.buffer_seconds || 0).toFixed(1)} s${
+        st.lifeboat_active ? " (Lifeboat)" : ""
+      }`
+    );
+    setBadge("diag-reconnects", `Reconnects: ${Number(st.watchdog_reconnects) || 0}`);
+
+    const stopAllBtn = this.shadowRoot.querySelector('[data-role="stop-all-btn"]');
+    if (stopAllBtn) {
+      stopAllBtn.disabled = locked || !st.is_broadcasting;
+    }
+
+    this._renderSubscriberChips();
+  }
+
+  _renderSubscriberChips() {
+    if (!this._domBuilt) return;
+    const wrap = this.shadowRoot.querySelector('[data-role="subscriber-chips"]');
+    if (!wrap) return;
+
+    const subs = Array.isArray(this._station?.subscribers)
+      ? this._station.subscribers
+      : (this._station?.active_speakers || []).map((eid) => ({
+          entity_id: eid,
+          state: "playing",
+        }));
+
+    const nodes = [];
+    for (const sub of subs) {
+      const entityId = String(sub.entity_id || "");
+      if (!entityId) continue;
+      const stObj = this._hass?.states?.[entityId];
+      const friendly = formatHaEntityName(this._hass, stObj, entityId);
+
+      const chip = document.createElement("div");
+      chip.className = "speaker-chip";
+
+      const nameBtn = document.createElement("span");
+      nameBtn.className = "speaker-chip-name";
+      nameBtn.tabIndex = 0;
+      nameBtn.setAttribute("role", "button");
+      nameBtn.setAttribute("aria-label", `Inspect ${friendly}`);
+      const subState = sub.state ? ` · ${sub.state}` : "";
+      nameBtn.textContent = `${friendly}${subState}`;
+
+      nameBtn.addEventListener("pointerdown", () => {
+        if (this._holdTimer) clearTimeout(this._holdTimer);
+        this._holdTimer = setTimeout(() => {
+          this._holdTimer = null;
+          this._haptic("medium");
+          dispatchHaMoreInfo(this, entityId);
+        }, 460);
+      });
+      const clearHold = () => {
+        if (this._holdTimer) {
+          clearTimeout(this._holdTimer);
+          this._holdTimer = null;
+        }
+      };
+      nameBtn.addEventListener("pointerup", clearHold);
+      nameBtn.addEventListener("pointercancel", clearHold);
+      nameBtn.addEventListener("pointerleave", clearHold);
+      nameBtn.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter" || ev.key === " ") {
+          ev.preventDefault();
+          dispatchHaMoreInfo(this, entityId);
+        }
+      });
+
+      const stopBtn = document.createElement("button");
+      stopBtn.type = "button";
+      stopBtn.className = "chip-stop-btn";
+      stopBtn.dataset.haptic = "light";
+      stopBtn.setAttribute("aria-label", `Stop ${friendly}`);
+      stopBtn.title = `Stop ${friendly}`;
+      stopBtn.textContent = "×";
+      stopBtn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        this._invokeAction("stop_speakers", {
+          entity_ids: [entityId],
+          fade_out_seconds: 5,
+        });
+      });
+
+      chip.append(nameBtn, stopBtn);
+      nodes.push(chip);
+    }
+
+    wrap.replaceChildren(...nodes);
+  }
+
+  _toggleDrawer(open) {
+    this._drawerOpen = Boolean(open);
+    const drawer = this.shadowRoot.querySelector('[data-role="settings-drawer"]');
+    const backdrop = this.shadowRoot.querySelector('[data-role="drawer-backdrop"]');
+    const gearBtn = this.shadowRoot.querySelector('[data-role="settings-gear"]');
+    const drawerBody = this.shadowRoot.querySelector('[data-role="drawer-body"]');
+
+    if (this._drawerOpen) {
+      let liveEditor = drawerBody.querySelector('[data-role="live-editor"]');
+      if (!liveEditor) {
+        liveEditor = document.createElement(EDITOR_TAG);
+        liveEditor.dataset.role = "live-editor";
+        liveEditor.hass = this._hass;
+        liveEditor.addEventListener("config-changed", (ev) => {
+          this._handleLiveEditorConfigChanged(ev);
+        });
+        drawerBody.appendChild(liveEditor);
+      }
+      liveEditor.setConfig(this._config);
+    }
+
+    drawer.dataset.open = String(this._drawerOpen);
+    backdrop.dataset.open = String(this._drawerOpen);
+    gearBtn.dataset.active = String(this._drawerOpen);
+  }
+
+  /* ------------ Card-Owned Persistence (Live Settings Drawer) -------------- */
+
+  _handleLiveEditorConfigChanged(event) {
+    event.stopPropagation();
+    const updated = event.detail?.config;
+    if (!updated || typeof updated !== "object") return;
+
+    const cardId = this._config?.card_id || updated.card_id || "default";
+
+    this._config = {
+      ...deepClone(DEFAULT_CONFIG),
+      ...deepClone(updated),
+      type: `custom:${CARD_TAG}`,
+      card_id: cardId,
+    };
+    this._applyConfigToView();
+
+    const now = Date.now();
+    this._localOverrideUpdatedAt = now;
+    writeLocalConfigOverride(cardId, this._config, this._baseSig, now);
+
+    if (this._saveDebounceTimer) {
+      clearTimeout(this._saveDebounceTimer);
+    }
+    this._saveDebounceTimer = setTimeout(() => {
+      this._saveDebounceTimer = null;
+      this._persistUserConfigOverride();
+    }, SAVE_DEBOUNCE_MS);
+  }
+
+  async _persistUserConfigOverride() {
+    if (!this._hass || typeof this._hass.callWS !== "function") {
+      return;
+    }
+
+    const cardId = this._config?.card_id || "default";
+    const storageKey = getStorageKey(cardId);
+    const payload = {
+      base_sig: this._baseSig || computeConfigSignature(this._baseConfig || this._config),
+      updated_at: this._localOverrideUpdatedAt || Date.now(),
+      config: deepClone(this._config),
+    };
+
+    try {
+      await this._hass.callWS({
+        type: "frontend/set_user_data",
+        key: storageKey,
+        value: payload,
+      });
+    } catch (_) {
+      // Retain localStorage override on YAML/offline receivers
+    }
+  }
+
+  async _hydrateUserConfigFromHass() {
+    if (
+      !this.isConnected ||
+      this._pickerPreviewMode ||
+      this._editPreview ||
+      this._isInsideEditDialog() ||
+      !this._hass ||
+      typeof this._hass.callWS !== "function"
+    ) {
+      return;
+    }
+
+    const userId = this._hass.user?.id || "anon";
+    const cardId = this._config?.card_id || "default";
+    const hydrateKey = `${userId}|${cardId}|${this._baseSig || ""}`;
+    if (
+      this._hydratedUserDataKey === hydrateKey ||
+      this._hydratingUserDataKey === hydrateKey
+    ) {
+      return;
+    }
+    this._hydratingUserDataKey = hydrateKey;
+
+    try {
+      const res = await this._hass.callWS({
+        type: "frontend/get_user_data",
+        key: getStorageKey(cardId),
+      });
+      this._hydratedUserDataKey = hydrateKey;
+      this._hydratingUserDataKey = null;
+
+      if (
+        !this.isConnected ||
+        this._pickerPreviewMode ||
+        this._editPreview ||
+        this._isInsideEditDialog() ||
+        this._saveDebounceTimer
+      ) {
+        return;
+      }
+
+      const remoteEnv = parseOverrideEnvelope(res?.value, this._baseSig);
+      if (
+        res &&
+        Object.prototype.hasOwnProperty.call(res, "value") &&
+        res.value &&
+        !remoteEnv
+      ) {
+        Promise.resolve(
+          this._hass.callWS({
+            type: "frontend/set_user_data",
+            key: getStorageKey(cardId),
+            value: null,
+          })
+        ).catch(() => {});
+        return;
+      }
+
+      if (remoteEnv && remoteEnv.updated_at >= (this._localOverrideUpdatedAt || 0)) {
+        this._localOverrideUpdatedAt = remoteEnv.updated_at;
+        this._config = {
+          ...deepClone(this._baseConfig || DEFAULT_CONFIG),
+          ...remoteEnv.config,
+          type: `custom:${CARD_TAG}`,
+          card_id: cardId,
+        };
+        writeLocalConfigOverride(cardId, this._config, this._baseSig, remoteEnv.updated_at);
+        const liveEditor = this.shadowRoot?.querySelector('[data-role="live-editor"]');
+        if (liveEditor && typeof liveEditor.setConfig === "function") {
+          liveEditor.setConfig(this._config);
+        }
+        this._applyConfigToView();
+      }
+    } catch (_) {
+      this._hydratingUserDataKey = null;
+    }
+  }
+
+  /* ---------------------- Acoustic Horizon Visualizer ---------------------- */
+
+  _readThemeColors() {
+    if (typeof window === "undefined" || typeof window.getComputedStyle !== "function") {
+      return { bg: "#f5f5f5", primary: "#03a9f4", muted: "#727272" };
+    }
+    const cs = window.getComputedStyle(this);
+    const bg =
+      cs.getPropertyValue("--secondary-background-color").trim() ||
+      cs.getPropertyValue("--ha-card-background").trim() ||
+      "#f5f5f5";
+    const primary = cs.getPropertyValue("--primary-color").trim() || "#03a9f4";
+    const muted = cs.getPropertyValue("--secondary-text-color").trim() || "#727272";
+    return { bg, primary, muted };
+  }
+
+  _applyConfigToView() {
+    if (!this._domBuilt) return;
+    if (this._pickerPreviewMode) {
+      this._applyPickerPreviewMode();
+      return;
+    }
+
+    const viewport = this.shadowRoot.querySelector('[data-role="viewport"]');
+    this._applyFullscreenHeight(viewport);
+
+    const headerBar = this.shadowRoot.querySelector('[data-role="header-bar"]');
+    const titleText = this.shadowRoot.querySelector('[data-role="title-text"]');
+    if (titleText) {
+      titleText.textContent = this._config.title || CARD_TITLE;
+    }
+    if (headerBar) {
+      headerBar.hidden = !this._config.show_header;
+    }
+
+    const visWrap = this.shadowRoot.querySelector('[data-role="visualizer-wrap"]');
+    if (visWrap) {
+      visWrap.hidden = !this._config.show_visualizer;
+    }
+
+    const diagStrip = this.shadowRoot.querySelector('[data-role="diag-strip"]');
+    if (diagStrip) {
+      diagStrip.hidden = !this._config.show_diagnostics;
+    }
+
+    if (this._config.default_speaker && !this._selectedSpeaker) {
+      this._selectedSpeaker = String(this._config.default_speaker).trim();
+      this._syncSpeakerSelectOptions();
+    }
+
+    this._cachedThemeColors = this._readThemeColors();
+    if (typeof this._resizeCanvasNow === "function") {
+      this._resizeCanvasNow();
+    }
+  }
+
+  _setupResizeObserver() {
+    const visWrap = this.shadowRoot?.querySelector('[data-role="visualizer-wrap"]');
+    const canvas = this.shadowRoot?.querySelector('[data-role="canvas"]');
+    if (!visWrap || !canvas) return;
+
+    const resize = () => {
+      const rect = visWrap.getBoundingClientRect();
+      const dpr = Math.min((typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1, 2);
+      const width = Math.max(1, Math.floor((rect.width || 300) * dpr));
+      const height = Math.max(1, Math.floor((rect.height || 64) * dpr));
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+    };
+
+    this._resizeCanvasNow = resize;
+    resize();
+    if (typeof ResizeObserver === "function" && !this._resizeObserver) {
+      this._resizeObserver = new ResizeObserver(resize);
+      this._resizeObserver.observe(visWrap);
+    }
+  }
+
+  _startAnimationLoop() {
+    if (this._rafId !== null || !this.isConnected || this._pickerPreviewMode) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    this._lastTimestamp = performance.now();
+
+    const tick = (now) => {
+      if (
+        !this.isConnected ||
+        this._pickerPreviewMode ||
+        (typeof document !== "undefined" && document.hidden)
+      ) {
+        this._rafId = null;
+        return;
+      }
+      const dt = Math.min(0.05, Math.max(0, (now - this._lastTimestamp) / 1000));
+      this._lastTimestamp = now;
+      this._renderVisualizerFrame(dt);
+      this._rafId = window.requestAnimationFrame(tick);
+    };
+
+    this._rafId = window.requestAnimationFrame(tick);
+  }
+
+  _stopAnimationLoop() {
+    if (this._rafId !== null) {
+      window.cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
+  }
+
+  _renderVisualizerFrame(dt) {
+    if (!this._config.show_visualizer) return;
+    const canvas = this.shadowRoot?.querySelector('[data-role="canvas"]');
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    this._themeSampleTick = ((this._themeSampleTick || 0) + 1) % 90;
+    if (!this._cachedThemeColors || this._themeSampleTick === 0) {
+      this._cachedThemeColors = this._readThemeColors();
+    }
+
+    const st = this._station || DEFAULT_STATION_STATE;
+    const active = Boolean(st.is_broadcasting);
+    const speed = active ? 1.35 : 0.35;
+    this._wavePhase = (this._wavePhase + dt * speed) % (Math.PI * 200);
+
+    const w = canvas.width || 300;
+    const h = canvas.height || 64;
+    const { bg, primary, muted } = this._cachedThemeColors;
+
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, w, h);
+
+    const warmthNorm = Math.max(0, Math.min(1, (Number(st.warmth) || 65) / 100));
+    const natureNorm =
+      st.nature_layer === "none"
+        ? 0
+        : Math.max(0, Math.min(1, (Number(st.nature_mix) || 35) / 100));
+    const freqNorm =
+      st.sleep_frequency === "off"
+        ? 0
+        : Math.max(0, Math.min(0.25, (Number(st.frequency_level) || 0) / 100));
+
+    const midY = h * 0.56;
+    const baseAmp = h * (active ? 0.16 + warmthNorm * 0.12 : 0.08);
+    const natureAmp = h * (active ? 0.14 * natureNorm : 0.05 * natureNorm);
+
+    // Layer 1: Spectral masking bed fill
+    ctx.beginPath();
+    ctx.moveTo(0, h);
+    const steps = 48;
+    for (let i = 0; i <= steps; i++) {
+      const x = (i / steps) * w;
+      const u = i / steps;
+      const fanRipple =
+        st.base_type !== "colored_noise"
+          ? Math.sin(u * 26 + this._wavePhase * 3.1) * h * 0.03
+          : 0;
+      const y =
+        midY +
+        Math.sin(u * Math.PI * (2.6 - warmthNorm * 1.1) + this._wavePhase) * baseAmp +
+        fanRipple;
+      ctx.lineTo(x, y);
+    }
+    ctx.lineTo(w, h);
+    ctx.closePath();
+    ctx.fillStyle = primary;
+    ctx.globalAlpha = active ? 0.22 : 0.11;
+    ctx.fill();
+
+    // Layer 2: Organic nature contour line
+    ctx.beginPath();
+    for (let i = 0; i <= steps; i++) {
+      const x = (i / steps) * w;
+      const u = i / steps;
+      const y =
+        midY -
+        h * 0.05 +
+        Math.sin(u * Math.PI * 3.4 - this._wavePhase * 0.82) * (baseAmp * 0.55 + natureAmp) +
+        Math.cos(u * Math.PI * 5.1 + this._wavePhase * 0.53) * natureAmp * 0.6;
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    }
+    ctx.strokeStyle = active ? primary : muted;
+    ctx.globalAlpha = active ? 0.85 : 0.45;
+    ctx.lineWidth = Math.max(1.5, h * 0.032);
+    ctx.stroke();
+
+    // Layer 3: Monaural rhythmic horizon pulse (capped <= 25%)
+    if (freqNorm > 0.005) {
+      const pulse = 0.5 + 0.5 * Math.sin(this._wavePhase * 2.4);
+      ctx.beginPath();
+      ctx.moveTo(w * 0.08, h * 0.22);
+      ctx.lineTo(w * 0.92, h * 0.22);
+      ctx.strokeStyle = primary;
+      ctx.globalAlpha = (0.18 + 0.45 * pulse) * (freqNorm / 0.25);
+      ctx.lineWidth = Math.max(1, h * 0.025);
+      ctx.stroke();
+    }
+
+    ctx.globalAlpha = 1;
+  }
+}
+
+/* -------------------------------------------------------------------------- */
+/* Custom Element & Home Assistant Card Picker Registration                   */
+/* -------------------------------------------------------------------------- */
+
+if (!customElements.get(EDITOR_TAG)) {
+  customElements.define(EDITOR_TAG, AetherNoiseEditor);
+}
+
+if (!customElements.get(CARD_TAG)) {
+  customElements.define(CARD_TAG, AetherNoiseCard);
+}
+
+window.customCards = window.customCards || [];
+if (!window.customCards.some((card) => card.type === CARD_TAG)) {
+  window.customCards.push({
+    type: CARD_TAG,
+    name: CARD_TITLE,
+    description: CARD_DESCRIPTION,
+    preview: true,
+  });
+}
+
+if (typeof window !== "undefined") {
+  window.__forgeHaLoggedCards = window.__forgeHaLoggedCards || new Set();
+  if (!window.__forgeHaLoggedCards.has(CARD_TAG)) {
+    window.__forgeHaLoggedCards.add(CARD_TAG);
+    console.info(
+      `%c ${CARD_TITLE} %c v${CARD_VERSION} `,
+      "background:#03a9f4;color:#ffffff;font-weight:700;padding:2px 6px;border-radius:4px 0 0 4px;",
+      "background:#212121;color:#ffffff;font-weight:600;padding:2px 6px;border-radius:0 4px 4px 0;"
+    );
+  }
+}

@@ -1,0 +1,90 @@
+name: Deploy Sandbox to GitHub Pages
+run-name: "Deploy Sandbox (${{ github.ref_name }})"
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "pages-${{ github.event_name }}-${{ github.ref }}"
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Stage Interactive Integration Sandbox
+    runs-on: ubuntu-latest
+    outputs:
+      pages_enabled: ${{ steps.check_pages.outputs.enabled }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Check GitHub Pages enablement
+        id: check_pages
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          status="000"
+          for attempt in 1 2 3 4 5 6; do
+            status=$(curl -s -o /dev/null -w "%{http_code}" \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/${{ github.repository }}/pages" || echo "000")
+            if [ "$status" = "200" ]; then
+              break
+            fi
+            if [ "$attempt" -lt 6 ]; then
+              sleep 2
+            fi
+          done
+          if [ "$status" = "200" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::GitHub Pages is not enabled yet on ${{ github.repository }} (HTTP ${status}). Enable Settings -> Pages -> Source: GitHub Actions (or run export_publish_repo.py --push) to publish the live interactive sandbox."
+          fi
+
+      - name: Setup Pages
+        if: steps.check_pages.outputs.enabled == 'true'
+        uses: actions/configure-pages@v6
+
+      - name: Assemble static sandbox artifact
+        if: steps.check_pages.outputs.enabled == 'true'
+        run: |
+          rm -rf _site
+          mkdir -p _site/frontend "_site/aether_noise_static" _site/brand
+          cp -R docs/. _site/
+          cp custom_components/aether_noise/frontend/*.js _site/frontend/
+          cp custom_components/aether_noise/frontend/*.js "_site/aether_noise_static/"
+          cp custom_components/aether_noise/brand/* _site/brand/
+          cp _site/index.html _site/404.html
+          touch _site/.nojekyll
+
+      - name: Upload Pages artifact
+        if: steps.check_pages.outputs.enabled == 'true'
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+
+  deploy:
+    name: Deploy to GitHub Pages
+    needs: build
+    if: needs.build.outputs.pages_enabled == 'true'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: "pages-deploy"
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v5

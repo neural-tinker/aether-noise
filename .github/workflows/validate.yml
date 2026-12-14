@@ -1,0 +1,131 @@
+name: Validate
+run-name: "Validate (${{ github.ref_name }})"
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  schedule:
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate-bundle:
+    name: Integration, Frontend Bundle & Manifest Integrity
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "22"
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Check Python AST, ES module syntax, static sandbox & HACS/Integration manifests
+        run: |
+          for js_file in custom_components/aether_noise/frontend/*.js; do
+            node --check --input-type=module < "$js_file"
+          done
+          node --check --input-type=module < "docs/sandbox-harness.js"
+          python3 -B - <<'PY'
+          import ast, json, re
+          from pathlib import Path
+
+          domain = "aether_noise"
+          comp_dir = Path("custom_components") / domain
+          service_call_re = re.compile(
+              r"\bhass\.services\.(?:register|async_register)\b|\basync_register_(?:entity|admin)_service\b"
+          )
+          registers_services = False
+          for py_file in sorted(comp_dir.rglob("*.py")):
+              raw_py = py_file.read_text(encoding="utf-8")
+              ast.parse(raw_py, filename=str(py_file))
+              if service_call_re.search(raw_py):
+                  registers_services = True
+
+          if registers_services and not (comp_dir / "services.yaml").is_file():
+              raise SystemExit(f"Integration registers services in Python but is missing {comp_dir / 'services.yaml'}")
+
+          hacs = json.loads(Path("hacs.json").read_text(encoding="utf-8"))
+          if not hacs.get("name") or "content_in_root" in hacs:
+              raise SystemExit(f"Invalid integration hacs.json: {hacs}")
+
+          manifest = json.loads((comp_dir / "manifest.json").read_text(encoding="utf-8"))
+          keys = list(manifest.keys())
+          expected = ["domain", "name", *sorted(k for k in keys if k not in ("domain", "name"))]
+          if keys != expected:
+              raise SystemExit(f"manifest.json keys must follow hassfest order {expected}, got {keys}")
+          for req in ("domain", "name", "categories", "codeowners", "config_flow", "documentation", "issue_tracker", "version"):
+              if req not in manifest:
+                  raise SystemExit(f"manifest.json missing required key: {req}")
+          if not isinstance(manifest.get("categories"), list) or not manifest["categories"]:
+              raise SystemExit(f"manifest.json 'categories' must be a non-empty list, got {manifest.get('categories')!r}")
+
+          for req_file in (
+              Path("LICENSE"),
+              Path("docs/.nojekyll"),
+              Path("docs/index.html"),
+              Path("docs/sandbox-harness.js"),
+              Path("docs/sandbox-config.json"),
+              Path(".github/workflows/pages.yml"),
+              comp_dir / "translations" / "en.json",
+              comp_dir / "brand" / "icon.png",
+              comp_dir / "brand" / "icon@2x.png",
+          ):
+              if not req_file.is_file():
+                  raise SystemExit(f"Missing required file: {req_file}")
+
+          sbx_cfg = json.loads(Path("docs/sandbox-config.json").read_text(encoding="utf-8"))
+          if sbx_cfg.get("domain") != domain or sbx_cfg.get("target_type") != "integration":
+              raise SystemExit(f"Invalid docs/sandbox-config.json metadata: {sbx_cfg}")
+
+          readme = Path("README.md").read_text(encoding="utf-8")
+          rel_dist = [m.group(1) for m in re.finditer(r"\]\((\.?/dist/[^)]+)\)", readme)]
+          if rel_dist:
+              raise SystemExit(f"README.md must use raw.githubusercontent.com or cdn.jsdelivr.net/gh URLs instead of relative links: {rel_dist}")
+          dist_files = [
+              m.group(1)
+              for m in re.finditer(
+                  r"https://(?:raw\.githubusercontent\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/[^/]+/dist/|cdn\.jsdelivr\.net/gh/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[^/]+/dist/)([^?\s)#]+)",
+                  readme,
+              )
+          ]
+          if not dist_files:
+              raise SystemExit("README.md must embed dist/ story media via raw.githubusercontent.com or cdn.jsdelivr.net/gh URLs")
+          for rel in dist_files:
+              if not (Path("dist") / rel).is_file():
+                  raise SystemExit(f"Broken dist/ media reference in README.md: dist/{rel}")
+          PY
+
+  hassfest:
+    name: Hassfest Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Run Home Assistant hassfest
+        uses: home-assistant/actions/hassfest@master
+
+  validate-hacs:
+    name: HACS Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: HACS validation
+        uses: hacs/action@main
+        with:
+          category: "integration"

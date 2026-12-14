@@ -1,0 +1,66 @@
+name: Release
+run-name: "Release ${{ github.ref_name }}"
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Verify frontend JS & integration version parity
+        run: |
+          for js_file in custom_components/aether_noise/frontend/*.js; do
+            node --check --input-type=module < "$js_file"
+          done
+          python3 -B - <<'PY'
+          import ast, json, os, re, zipfile
+          from pathlib import Path
+
+          tag = os.environ["GITHUB_REF_NAME"]
+          ver = tag.lstrip("v")
+          comp_dir = Path("custom_components/aether_noise")
+          for py_file in sorted(comp_dir.rglob("*.py")):
+              ast.parse(py_file.read_text(encoding="utf-8"), filename=str(py_file))
+
+          manifest = json.loads((comp_dir / "manifest.json").read_text(encoding="utf-8"))
+          if manifest.get("version") != ver:
+              raise SystemExit(
+                  f"manifest.json version '{manifest.get('version')}' does not match release tag '{tag}'"
+              )
+
+          with zipfile.ZipFile("/tmp/aether_noise.zip", "w", zipfile.ZIP_DEFLATED) as zf:
+              for path in sorted(comp_dir.rglob("*")):
+                  if path.is_file() and "__pycache__" not in path.parts and not path.name.endswith((".pyc", ".pyo")):
+                      zf.write(path, path.relative_to(comp_dir).as_posix())
+
+          changelog = Path("CHANGELOG.md").read_text(encoding="utf-8") if Path("CHANGELOG.md").is_file() else ""
+          pattern = rf"^## \[{re.escape(ver)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+          m = re.search(pattern, changelog, flags=re.MULTILINE | re.DOTALL)
+          notes = m.group(1).strip() if m else f"Release {tag} of `custom_components/aether_noise/`."
+          Path("/tmp/release_notes.md").write_text(notes + "\n", encoding="utf-8")
+          PY
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          name: "${{ github.ref_name }}"
+          body_path: /tmp/release_notes.md
+          files: |
+            /tmp/aether_noise.zip
+          generate_release_notes: false

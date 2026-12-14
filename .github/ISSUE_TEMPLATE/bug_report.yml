@@ -1,0 +1,52 @@
+name: Bug Report
+description: Report an integration, sync, rendering, or compatibility issue with Aether Noise
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: input
+    id: integration_version
+    attributes:
+      label: Integration Version
+      description: Version shown in Settings -> Devices & Services -> Aether Noise or HACS / Marketplace
+      placeholder: "v1.0.0"
+    validations:
+      required: true
+
+  - type: input
+    id: ha_version
+    attributes:
+      label: Home Assistant Version
+      placeholder: "e.g., 2026.11.0"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: view_context
+    attributes:
+      label: Dashboard / Account Environment
+      options:
+        - Companion App (iOS / Android — Non-Admin User)
+        - Companion App (iOS / Android — Admin User)
+        - Sections / Masonry View (Desktop / Tablet)
+        - Panel View (Full-Screen)
+        - Google Cast / Nest Hub
+    validations:
+      required: true
+
+  - type: textarea
+    id: config
+    attributes:
+      label: Card YAML Configuration
+      render: yaml
+      placeholder: |
+        type: custom:aether-noise
+    validations:
+      required: false
+
+  - type: textarea
+    id: description
+    attributes:
+      label: Steps to Reproduce, HA Core Logs & Browser Console Logs
+      description: Describe what happened and paste any relevant Home Assistant (`aether_noise`) or browser DevTools console logs.
+    validations:
+      required: true
