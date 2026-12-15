@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import Final
 
 DOMAIN: Final = "aether_noise"
-VERSION: Final = "1.0.0"
+VERSION: Final = "1.0.1"
 CARD_SLUG: Final = "aether-noise"
 STATION_TITLE: Final = "Aether Noise"
 
@@ -77,10 +77,12 @@ MAX_WATCHDOG_RETRIES: Final = 10
 MIN_MAX_SUBSCRIBERS: Final = 1
 MAX_MAX_SUBSCRIBERS: Final = 12
 
-# Silent Cast Reconnect Timing
+# Silent Cast Reconnect & Startup Verification Timing
 CAST_CHIME_SILENCE_SECONDS: Final = 2.0
 RECONNECT_VOLUME_RAMP_SECONDS: Final = 7.0
 RECONNECT_VOLUME_RAMP_STEPS: Final = 7
+STARTUP_STREAM_CONNECT_TIMEOUT_SECONDS: Final = 20.0
+ABNORMAL_HTTP_DROP_GRACE_SECONDS: Final = 1.5
 
 
 class BaseType(StrEnum):
@@ -238,6 +240,7 @@ DEFAULT_STATE: Final[dict[str, object]] = {
         "active_speakers": [],
         "subscribers": [],
         "watchdog_reconnects": 0,
+        "last_error": None,
         "telemetry_summary": {},
         "effective_params": {},
     },

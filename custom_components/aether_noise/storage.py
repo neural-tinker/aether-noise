@@ -461,6 +461,7 @@ class AetherNoiseStationCoordinator:
             "active_speakers": active_speakers,
             "subscribers": self.watchdog.subscribers_public,
             "watchdog_reconnects": self.watchdog.total_reconnects,
+            "last_error": self.watchdog.last_error,
             "telemetry_summary": dict(snap.telemetry_inputs) if snap else {},
             "effective_params": eff_params.to_dict(),
         }

@@ -2,6 +2,7 @@
   "domain": "aether_noise",
   "name": "Aether Noise",
   "after_dependencies": [
+    "network",
     "recorder"
   ],
   "categories": [
@@ -24,5 +25,5 @@
     "numpy>=1.26.0"
   ],
   "single_config_entry": true,
-  "version": "1.0.0"
+  "version": "1.0.1"
 }

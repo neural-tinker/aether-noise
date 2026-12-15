@@ -56,6 +56,7 @@ class SubscriberCursor:
     in_lifeboat: bool = False
     lifeboat_pos: int = 0
     stream_connected: bool = False
+    active_connections: int = 0
     revoked: bool = False
 
     def reset_for_reconnect(self, new_read_pos: int, fade_in_seconds: float) -> str:
@@ -69,6 +70,8 @@ class SubscriberCursor:
         self.fade_out_total_samples = None
         self.fade_out_progress_samples = 0
         self.fade_out_complete = False
+        self.active_connections = 0
+        self.stream_connected = False
         self.revoked = False
         return self.stream_token
 
@@ -468,12 +471,43 @@ class SharedBroadcastManager:
                 return 403, None
             return 200, cursor
 
+    def acquire_stream_connection(self, subscriber_id: str, token: str) -> int:
+        """Increment active HTTP reader count for a validated subscriber token."""
+        with self._cond:
+            cursor = self._subscribers.get(subscriber_id)
+            if (
+                cursor is None
+                or cursor.revoked
+                or not secrets.compare_digest(cursor.stream_token, token)
+            ):
+                return 0
+            cursor.active_connections += 1
+            cursor.stream_connected = True
+            return cursor.active_connections
+
+    def release_stream_connection(self, subscriber_id: str, token: str) -> int:
+        """Decrement active HTTP reader count and return remaining open connections for `token`."""
+        with self._cond:
+            cursor = self._subscribers.get(subscriber_id)
+            if cursor is None:
+                return 0
+            if not secrets.compare_digest(cursor.stream_token, token):
+                return cursor.active_connections
+            cursor.active_connections = max(0, cursor.active_connections - 1)
+            cursor.stream_connected = cursor.active_connections > 0
+            return cursor.active_connections
+
     def mark_stream_connected(self, subscriber_id: str, connected: bool) -> None:
         """Record whether an HTTP stream response is actively reading for a subscriber."""
         with self._cond:
             cursor = self._subscribers.get(subscriber_id)
             if cursor is not None:
-                cursor.stream_connected = connected
+                if connected:
+                    cursor.active_connections = max(1, cursor.active_connections)
+                    cursor.stream_connected = True
+                else:
+                    cursor.active_connections = 0
+                    cursor.stream_connected = False
 
     def _apply_subscriber_envelopes(
         self,

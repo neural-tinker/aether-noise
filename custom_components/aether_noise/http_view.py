@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+import re
 import struct
 import time
 from typing import TYPE_CHECKING
@@ -27,6 +28,15 @@ if TYPE_CHECKING:
     from .broadcast import SharedBroadcastManager
 
 UNKNOWN_WAV_LENGTH = 0xFFFFFFFF
+_RANGE_HEADER_RE = re.compile(r"^\s*bytes\s*=\s*(\d+)\s*-\s*(\d*)\s*$", re.IGNORECASE)
+
+_STREAM_HEADERS: dict[str, str] = {
+    hdrs.CONTENT_TYPE: "audio/wav",
+    hdrs.CACHE_CONTROL: "no-store, no-cache, must-revalidate, max-age=0",
+    hdrs.PRAGMA: "no-cache",
+    hdrs.ACCEPT_RANGES: "none",
+    "X-Content-Type-Options": "nosniff",
+}
 
 
 def build_streaming_wav_header(
@@ -55,11 +65,25 @@ def build_streaming_wav_header(
     )
 
 
+def _is_nonzero_byte_range(raw_range: str | None) -> bool:
+    """Return True when a client requests a non-zero byte offset (`Range: bytes=N-`, N > 0)."""
+    if not raw_range:
+        return False
+    match = _RANGE_HEADER_RE.match(raw_range)
+    if match is None:
+        return False
+    try:
+        start_byte = int(match.group(1))
+    except ValueError:
+        return False
+    return start_byte > 0
+
+
 class AetherNoiseStreamView(HomeAssistantView):
     """Stream 22.05 kHz mono 16-bit WAV at strict 1.0x monotonic pacing after initial burst.
 
-    Uses `requires_auth = True` paired with `async_sign_path` (`?authSig=...`) for bearer-less
-    Cast / Sonos / ESPHome / DLNA receivers plus per-subscriber `stream_token` verification.
+    Uses `requires_auth = True` paired with `async_sign_path` (`?authSig=...`, `use_content_user=True`)
+    for bearer-less Cast / Sonos / ESPHome / DLNA receivers plus per-subscriber `stream_token` verification.
     """
 
     url = STREAM_URL_PATTERN
@@ -81,6 +105,31 @@ class AetherNoiseStreamView(HomeAssistantView):
             256, int(round(max(0.02, chunk_seconds) * SAMPLE_RATE))
         )
         self._sleep_fn = sleep_fn or asyncio.sleep
+
+    async def head(
+        self,
+        request: web.Request,
+        subscriber_id: str,
+        token: str,
+    ) -> web.Response:
+        """Answer receiver preflight HEAD probes without consuming ring-buffer PCM."""
+        hass: HomeAssistant = request.app[KEY_HASS]
+        domain_data = hass.data.get(DOMAIN)
+        if not isinstance(domain_data, dict):
+            return web.Response(status=404, text="Aether Noise station is not loaded")
+
+        broadcaster: SharedBroadcastManager | None = domain_data.get("broadcaster")
+        if broadcaster is None:
+            return web.Response(status=404, text="Aether Noise broadcaster unavailable")
+
+        status_code, cursor = broadcaster.validate_stream_token(subscriber_id, token)
+        if status_code != 200 or cursor is None:
+            return web.Response(
+                status=status_code,
+                text="Invalid, expired, or unknown Aether Noise stream token",
+            )
+
+        return web.Response(status=200, headers=dict(_STREAM_HEADERS))
 
     async def get(
         self,
@@ -106,25 +155,37 @@ class AetherNoiseStreamView(HomeAssistantView):
                 text="Invalid, expired, or unknown Aether Noise stream token",
             )
 
+        # Reject non-zero byte-range seek probes (`Range: bytes=264634-`) cleanly with 416
+        # rather than sending a second RIFF header at a mid-stream offset (`bytes=0-` is allowed).
+        raw_range = (
+            request.headers.get(hdrs.RANGE)
+            if hasattr(request, "headers") and request.headers is not None
+            else None
+        )
+        if _is_nonzero_byte_range(raw_range):
+            return web.Response(
+                status=416,
+                headers={
+                    **_STREAM_HEADERS,
+                    hdrs.CONTENT_RANGE: "bytes */*",
+                },
+                text="Live audio stream does not support non-zero byte-range seeking",
+            )
+
         entity_id = cursor.entity_id
         response = web.StreamResponse(
             status=200,
             reason="OK",
-            headers={
-                hdrs.CONTENT_TYPE: "audio/wav",
-                hdrs.CACHE_CONTROL: "no-store, no-cache, must-revalidate, max-age=0",
-                hdrs.PRAGMA: "no-cache",
-                hdrs.ACCEPT_RANGES: "none",
-                "X-Content-Type-Options": "nosniff",
-            },
+            headers=dict(_STREAM_HEADERS),
         )
         await response.prepare(request)
 
-        broadcaster.mark_stream_connected(subscriber_id, True)
+        broadcaster.acquire_stream_connection(subscriber_id, token)
         if watchdog is not None:
             watchdog.notify_stream_connected(entity_id, subscriber_id)
 
         abnormal_drop = False
+        paced_chunks_emitted = 0
         try:
             await response.write(build_streaming_wav_header())
 
@@ -161,6 +222,7 @@ class AetherNoiseStreamView(HomeAssistantView):
                     await self._sleep_fn(delay)
 
                 await response.write(pcm_chunk)
+                paced_chunks_emitted += 1
 
                 if active_cursor.fade_out_complete:
                     break
@@ -171,7 +233,8 @@ class AetherNoiseStreamView(HomeAssistantView):
             OSError,
             RuntimeError,
         ):
-            # Mark abnormal drop only if subscriber was still active and not intentionally stopped
+            # Mark abnormal drop only if subscriber was still active, not fading out,
+            # and this socket wasn't merely an instantaneous metadata/header probe (`paced_chunks_emitted > 0`).
             check_code, active_cursor = broadcaster.validate_stream_token(
                 subscriber_id, token
             )
@@ -179,11 +242,15 @@ class AetherNoiseStreamView(HomeAssistantView):
                 check_code == 200
                 and active_cursor is not None
                 and active_cursor.fade_out_total_samples is None
+                and paced_chunks_emitted > 0
             ):
                 abnormal_drop = True
         finally:
-            broadcaster.mark_stream_connected(subscriber_id, False)
-            if watchdog is not None:
+            remaining_conns = broadcaster.release_stream_connection(
+                subscriber_id, token
+            )
+            # Only notify disconnection when zero parallel connections remain on this token
+            if remaining_conns == 0 and watchdog is not None:
                 watchdog.notify_stream_disconnected(
                     entity_id,
                     subscriber_id,

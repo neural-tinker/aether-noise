@@ -4,7 +4,7 @@
   "target_type": "integration",
   "card_title": "Aether Noise",
   "card_description": "Procedural sleep soundscape station with 3-layer mixer and multi-room LIVE WAV fan-out.",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "github_owner": "neural-tinker",
   "repo_name": "aether-noise",
   "repo_url": "https://github.com/neural-tinker/aether-noise",

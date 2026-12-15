@@ -1,6 +1,6 @@
 /*!
  * Aether Noise (aether-noise)
- * @version 1.0.0
+ * @version 1.0.1
  * @author neural-tinker
  * @license MIT
  * Copyright (c) 2026 neural-tinker
@@ -10,7 +10,7 @@
 const CARD_TAG = "aether-noise";
 const EDITOR_TAG = `${CARD_TAG}-editor`;
 const CARD_TITLE = "Aether Noise";
-const CARD_VERSION = "1.0.0";
+const CARD_VERSION = "1.0.1";
 const CARD_DESCRIPTION =
   "Procedural sleep soundscape station with 3-layer mixer and multi-room LIVE WAV fan-out.";
 const CARD_PREFIX = "aether_noise";
@@ -152,6 +152,7 @@ const DEFAULT_STATION_STATE = Object.freeze({
   active_speakers: [],
   subscribers: [],
   watchdog_reconnects: 0,
+  last_error: null,
   telemetry_summary: {},
 });
 
@@ -932,6 +933,7 @@ class AetherNoiseCard extends HTMLElement {
     this._globalAdminOnly = false;
     this._backendHydrated = false;
     this._wsUnsub = null;
+    this._wsConnRef = null;
     this._wsSubscribing = false;
     this._pendingMixerPatch = {};
     this._mixerDebounceTimer = null;
@@ -940,6 +942,8 @@ class AetherNoiseCard extends HTMLElement {
     this._selectedDuration = "0";
     this._statusNotice = "";
     this._statusNoticeTone = "info";
+    this._statusNoticeAutoBroadcast = false;
+    this._lastShownStationError = "";
     this._lastMediaPlayerSig = "";
     this._holdTimer = null;
 
@@ -1089,10 +1093,27 @@ class AetherNoiseCard extends HTMLElement {
       this._renderSubscriberChips();
     }
 
-    // Fallback entity sync if WS subscription is unavailable (e.g. static cast preview)
+    if (this._wsConnRef && hass?.connection && this._wsConnRef !== hass.connection) {
+      this._teardownBackendSubscription();
+    }
+
+    // Cross-check `sensor.aether_noise_status` transitions so status never goes stale
+    // even if a WS connection momentarily drops or is unavailable on a Cast receiver.
     const statusObj = hass?.states?.["sensor.aether_noise_status"];
-    if (statusObj && !this._backendHydrated && prevHass?.states?.["sensor.aether_noise_status"] !== statusObj) {
-      this._syncFromFallbackEntities();
+    if (statusObj && prevHass?.states?.["sensor.aether_noise_status"] !== statusObj) {
+      if (!this._backendHydrated) {
+        this._syncFromFallbackEntities();
+      } else {
+        const sensorBroadcasting = statusObj.state === "broadcasting";
+        const sensorSubCount = Number(statusObj.attributes?.subscriber_count) || 0;
+        if (
+          sensorBroadcasting !== Boolean(this._station?.is_broadcasting) ||
+          sensorSubCount !== Number(this._station?.subscriber_count || 0)
+        ) {
+          this._syncFromFallbackEntities();
+          this._refreshBackendState();
+        }
+      }
     }
 
     this._ensureBackendSubscription();
@@ -1206,6 +1227,7 @@ class AetherNoiseCard extends HTMLElement {
     } else {
       this._lastTimestamp = performance.now();
       this._startAnimationLoop();
+      this._refreshBackendState();
     }
   }
 
@@ -1225,6 +1247,7 @@ class AetherNoiseCard extends HTMLElement {
     const conn = this._hass.connection;
     if (conn && typeof conn.subscribeMessage === "function") {
       this._wsSubscribing = true;
+      this._wsConnRef = conn;
       Promise.resolve(
         conn.subscribeMessage(
           (payload) => {
@@ -1236,6 +1259,7 @@ class AetherNoiseCard extends HTMLElement {
         .then((unsub) => {
           this._wsSubscribing = false;
           if (!this.isConnected || this._pickerPreviewMode) {
+            this._wsConnRef = null;
             if (typeof unsub === "function") {
               Promise.resolve(unsub()).catch(() => {});
             }
@@ -1245,18 +1269,19 @@ class AetherNoiseCard extends HTMLElement {
         })
         .catch(() => {
           this._wsSubscribing = false;
-          this._fetchInitialStateOnce();
+          this._wsConnRef = null;
+          this._refreshBackendState();
         });
       return;
     }
 
     if (!this._backendHydrated && typeof this._hass.callWS === "function") {
-      this._fetchInitialStateOnce();
+      this._refreshBackendState();
     }
   }
 
-  async _fetchInitialStateOnce() {
-    if (!this._hass || typeof this._hass.callWS !== "function" || this._backendHydrated) {
+  async _refreshBackendState() {
+    if (!this._hass || typeof this._hass.callWS !== "function") {
       return;
     }
     try {
@@ -1271,6 +1296,7 @@ class AetherNoiseCard extends HTMLElement {
 
   _teardownBackendSubscription() {
     this._wsSubscribing = false;
+    this._wsConnRef = null;
     if (this._wsUnsub) {
       const fn = this._wsUnsub;
       this._wsUnsub = null;
@@ -1298,6 +1324,31 @@ class AetherNoiseCard extends HTMLElement {
       if (!hadHydrated && typeof nextStation.default_sleep_volume === "number") {
         this._selectedVolume = nextStation.default_sleep_volume;
       }
+
+      const errText =
+        typeof nextStation.last_error === "string" ? nextStation.last_error.trim() : "";
+      if (errText) {
+        if (errText !== this._lastShownStationError || this._statusNoticeAutoBroadcast) {
+          this._lastShownStationError = errText;
+          this._setNotice(errText, "error", false);
+        }
+      } else {
+        this._lastShownStationError = "";
+        if (!nextStation.is_broadcasting && this._statusNoticeAutoBroadcast) {
+          this._setNotice("", "info", false);
+        } else if (nextStation.is_broadcasting && this._statusNoticeAutoBroadcast) {
+          const subs = Array.isArray(nextStation.subscribers) ? nextStation.subscribers : [];
+          const anyPlaying = subs.some((s) => s?.state === "playing");
+          this._setNotice(
+            anyPlaying
+              ? "Sleep soundscape broadcast active on local LAN."
+              : "Waking speaker receiver and connecting local LAN WAV stream...",
+            anyPlaying ? "success" : "info",
+            true
+          );
+        }
+      }
+
       this._syncControlsFromStation();
     }
   }
@@ -1307,16 +1358,24 @@ class AetherNoiseCard extends HTMLElement {
     const statusSt = states["sensor.aether_noise_status"];
     if (!statusSt) return;
     const attrs = statusSt.attributes || {};
+    const isBcast = statusSt.state === "broadcasting";
     this._station = {
       ...this._station,
-      status: statusSt.state === "broadcasting" ? "broadcasting" : "dormant",
-      is_broadcasting: statusSt.state === "broadcasting",
+      status: isBcast ? "broadcasting" : "dormant",
+      is_broadcasting: isBcast,
       active_speakers: Array.isArray(attrs.active_speakers) ? attrs.active_speakers : [],
-      subscriber_count: Number(attrs.subscriber_count) || 0,
-      daily_seed: Number(attrs.seed) || 0,
+      subscribers: isBcast
+        ? this._station.subscribers
+        : [],
+      subscriber_count: isBcast ? Number(attrs.subscriber_count) || 0 : 0,
+      buffer_seconds: isBcast ? this._station.buffer_seconds : 0,
+      daily_seed: Number(attrs.seed) || this._station.daily_seed || 0,
       noise_alpha: Number(attrs.noise_alpha) || 1.43,
       nature_layer: String(attrs.nature_layer || this._station.nature_layer),
     };
+    if (!isBcast && this._statusNoticeAutoBroadcast) {
+      this._setNotice("", "info", false);
+    }
     this._syncControlsFromStation();
   }
 
@@ -1399,27 +1458,45 @@ class AetherNoiseCard extends HTMLElement {
         const warmth = p.effective_params?.warmth ?? "--";
         this._setNotice(
           `Tonight's Preview: Seed #${p.seed} · Warmth ${warmth}% (α=${alpha})`,
-          "info"
+          "info",
+          false
         );
       } else if (action === "reroll_seed" && res?.meta?.seed) {
-        this._setNotice(`Rerolled tonight's acoustic seed (#${res.meta.seed}).`, "info");
+        this._setNotice(`Rerolled tonight's acoustic seed (#${res.meta.seed}).`, "info", false);
       } else if (action === "start_speakers") {
-        this._setNotice("Sleep soundscape broadcast active on local LAN.", "success");
+        const subs = Array.isArray(this._station?.subscribers) ? this._station.subscribers : [];
+        const anyPlaying = subs.some((s) => s?.state === "playing");
+        if (this._station?.is_broadcasting) {
+          this._setNotice(
+            anyPlaying
+              ? "Sleep soundscape broadcast active on local LAN."
+              : "Waking speaker receiver and connecting local LAN WAV stream...",
+            anyPlaying ? "success" : "info",
+            true
+          );
+        }
       } else if (action === "stop_speakers") {
-        this._setNotice("Fading out and disarming speaker watchdog.", "info");
+        this._setNotice(
+          this._station?.is_broadcasting
+            ? "Fading out and disarming speaker watchdog."
+            : "",
+          "info",
+          true
+        );
       }
     } catch (err) {
       if (hapticKey) {
         this._pendingHaptics.delete(hapticKey);
       }
       this._haptic("failure");
-      this._setNotice(err?.message || `Action '${action}' failed.`, "error");
+      this._setNotice(err?.message || `Action '${action}' failed.`, "error", false);
     }
   }
 
-  _setNotice(text, tone = "info") {
+  _setNotice(text, tone = "info", autoBroadcast = false) {
     this._statusNotice = String(text || "");
     this._statusNoticeTone = tone;
+    this._statusNoticeAutoBroadcast = Boolean(autoBroadcast && this._statusNotice);
     const noticeEl = this.shadowRoot?.querySelector('[data-role="status-notice"]');
     if (!noticeEl) return;
     noticeEl.textContent = this._statusNotice;
