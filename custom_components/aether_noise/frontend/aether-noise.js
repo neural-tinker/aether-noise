@@ -1,6 +1,6 @@
 /*!
  * Aether Noise (aether-noise)
- * @version 1.0.1
+ * @version 1.0.2
  * @author neural-tinker
  * @license MIT
  * Copyright (c) 2026 neural-tinker
@@ -10,9 +10,9 @@
 const CARD_TAG = "aether-noise";
 const EDITOR_TAG = `${CARD_TAG}-editor`;
 const CARD_TITLE = "Aether Noise";
-const CARD_VERSION = "1.0.1";
+const CARD_VERSION = "1.0.2";
 const CARD_DESCRIPTION =
-  "Procedural sleep soundscape station with 3-layer mixer and multi-room LIVE WAV fan-out.";
+  "Procedural sleep soundscape station with 3-layer mixer, browser preview, and multi-room LIVE WAV fan-out.";
 const CARD_PREFIX = "aether_noise";
 const STORAGE_PREFIX = "aether_noise_card";
 const INTEGRATION_DOMAIN = "aether_noise";
@@ -20,23 +20,35 @@ const ASSET_BASE_URL = `/${INTEGRATION_DOMAIN}_static/assets`;
 const SAVE_DEBOUNCE_MS = 400;
 const MIXER_DEBOUNCE_MS = 180;
 
+// 1-sample silent PCM WAV data URI used solely to unlock iOS/Companion App WebView user-gesture audio playback
+const SILENT_UNLOCK_WAV_URI =
+  "data:audio/wav;base64,UklGRiYAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQIAAAAAAA==";
+
 const INLINE_ASSETS = Object.freeze({});
 
 const DEFAULT_CONFIG = Object.freeze({
   type: `custom:${CARD_TAG}`,
   card_id: null,
+  admin_lock: true,
+  admin_control_only: false,
   title: "Aether Noise",
   show_header: true,
   haptics: true,
-  height_mode: "auto",
-  card_height: 620,
   default_speaker: "",
   show_visualizer: true,
   show_diagnostics: true,
-  admin_control_only: false,
+  height_mode: "auto",
+  card_height: 620,
 });
 
 const EDITOR_SCHEMA = Object.freeze([
+  {
+    key: "admin_lock",
+    label: "Admin Lock (Lock Card Settings to HA Admins)",
+    type: "boolean",
+    adminOnly: true,
+    isAdminLock: true,
+  },
   {
     key: "admin_control_only",
     label: "Admin Control Lock (Restrict Mixer to HA Admins)",
@@ -97,18 +109,22 @@ const EDITOR_SCHEMA = Object.freeze([
   },
 ]);
 
+const USER_SCOPED_KEYS = Object.freeze(
+  new Set(EDITOR_SCHEMA.filter((f) => f.scope === "user").map((f) => f.key))
+);
+
 const BASE_TYPE_CHOICES = Object.freeze([
-  { value: "colored_noise", label: "Colored Noise" },
-  { value: "box_fan", label: "Box Fan" },
-  { value: "noise_fan_blend", label: "Noise + Fan" },
+  { value: "colored_noise", label: "Colored Noise", icon: "mdi:grain" },
+  { value: "box_fan", label: "Box Fan", icon: "mdi:fan" },
+  { value: "noise_fan_blend", label: "Noise + Fan", icon: "mdi:air-filter" },
 ]);
 
 const NATURE_LAYER_CHOICES = Object.freeze([
-  { value: "none", label: "None" },
-  { value: "ocean", label: "Ocean" },
-  { value: "rain", label: "Rain" },
-  { value: "rain_thunder", label: "Rain + Thunder" },
-  { value: "wind", label: "Wind" },
+  { value: "none", label: "None", icon: "mdi:volume-off" },
+  { value: "ocean", label: "Ocean", icon: "mdi:waves" },
+  { value: "rain", label: "Rain", icon: "mdi:weather-rainy" },
+  { value: "rain_thunder", label: "Rain + Thunder", icon: "mdi:weather-lightning-rainy" },
+  { value: "wind", label: "Wind", icon: "mdi:weather-windy" },
 ]);
 
 const SLEEP_FREQ_CHOICES = Object.freeze([
@@ -131,6 +147,7 @@ const DURATION_CHOICES = Object.freeze([
 const DEFAULT_STATION_STATE = Object.freeze({
   status: "dormant",
   is_broadcasting: false,
+  random_override_active: false,
   base_type: "colored_noise",
   warmth: 65,
   nature_layer: "ocean",
@@ -138,7 +155,6 @@ const DEFAULT_STATION_STATE = Object.freeze({
   sleep_frequency: "off",
   frequency_level: 15,
   telemetry_drift: 40,
-  default_sleep_volume: 0.25,
   fade_in_seconds: 5,
   default_fade_out_minutes: 15,
   watchdog_mode: "strict",
@@ -180,6 +196,10 @@ function generateUniqueCardId() {
 
 function getStorageKey(cardId) {
   return `${STORAGE_PREFIX}_${cardId || "default"}`;
+}
+
+function getLockStorageKey(cardId) {
+  return `${STORAGE_PREFIX}_lock_${cardId || "default"}`;
 }
 
 function computeConfigSignature(config) {
@@ -251,9 +271,49 @@ function writeLocalConfigOverride(cardId, config, baseSig = "", updatedAt = Date
   return envelope;
 }
 
+function readLocalAdminLock(cardId, expectedBaseSig = null) {
+  try {
+    const raw = window.localStorage.getItem(getLockStorageKey(cardId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    if (
+      expectedBaseSig &&
+      typeof parsed.base_sig === "string" &&
+      parsed.base_sig.length > 0 &&
+      parsed.base_sig !== expectedBaseSig
+    ) {
+      window.localStorage.removeItem(getLockStorageKey(cardId));
+      return null;
+    }
+    if (typeof parsed.admin_lock === "boolean") {
+      return parsed.admin_lock;
+    }
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function writeLocalAdminLock(cardId, locked, baseSig = "") {
+  try {
+    window.localStorage.setItem(
+      getLockStorageKey(cardId),
+      JSON.stringify({
+        base_sig: baseSig || "",
+        updated_at: Date.now(),
+        admin_lock: Boolean(locked),
+      })
+    );
+  } catch (_) {
+    // Ignore storage quota errors
+  }
+}
+
 function clearLocalConfigOverride(cardId) {
   try {
     window.localStorage.removeItem(getStorageKey(cardId));
+    window.localStorage.removeItem(getLockStorageKey(cardId));
   } catch (_) {
     // Ignore storage errors
   }
@@ -270,6 +330,23 @@ function clearUserConfigOverride(hass, cardId) {
       })
     ).catch(() => {});
   }
+}
+
+function sanitizeOverrideForCaller(overrideCfg, isAdmin, isLocked) {
+  if (!overrideCfg || typeof overrideCfg !== "object") return {};
+  const clean = deepClone(overrideCfg);
+  if (!isAdmin) {
+    delete clean.admin_lock;
+    delete clean.admin_control_only;
+    if (isLocked) {
+      for (const k of Object.keys(clean)) {
+        if (!USER_SCOPED_KEYS.has(k)) {
+          delete clean[k];
+        }
+      }
+    }
+  }
+  return clean;
 }
 
 function formatHaEntityName(hass, stateObj, fallbackId = "") {
@@ -381,6 +458,26 @@ function resolveAssetUrl(relativePath, hass = null) {
   return canonicalPath;
 }
 
+function resolveSignedEndpointUrl(rawPathOrUrl, hass = null) {
+  const clean = String(rawPathOrUrl || "").trim();
+  if (!clean) return "";
+  if (/^(?:https?:|blob:|data:)/i.test(clean)) return clean;
+  if (hass && typeof hass.hassUrl === "function") {
+    try {
+      const resolved = hass.hassUrl(clean);
+      if (typeof resolved === "string" && resolved.length > 0) {
+        return resolved;
+      }
+    } catch (_) {}
+  }
+  if (typeof hass?.auth?.data?.hassUrl === "string" && hass.auth.data.hassUrl.length > 0) {
+    try {
+      return new URL(clean, hass.auth.data.hassUrl).href;
+    } catch (_) {}
+  }
+  return clean;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Shared Visual Settings Editor (`<aether-noise-editor>`)                    */
 /* -------------------------------------------------------------------------- */
@@ -457,16 +554,45 @@ class AetherNoiseEditor extends HTMLElement {
     if (!this._rendered) {
       this._buildDOM();
     }
-    this._syncAdminVisibility();
     this._syncControlsFromConfig();
+    this._syncAdminVisibility();
+  }
+
+  _isCurrentUserAdmin() {
+    if (this._hass && this._hass.user) {
+      return this._hass.user.is_admin === true;
+    }
+    return this.dataset.role !== "live-editor" && this.dataset.liveDrawer !== "true";
+  }
+
+  _isVisibleAdminUser() {
+    return Boolean(this._hass && this._hass.user && this._hass.user.is_admin === true);
+  }
+
+  _isEffectiveLocked() {
+    return Boolean(this._config?.admin_lock ?? DEFAULT_CONFIG.admin_lock);
   }
 
   _syncAdminVisibility() {
     if (!this._rendered) return;
-    const isAdmin = this._hass?.user?.is_admin === true;
-    const adminRows = this.shadowRoot.querySelectorAll('[data-admin-only="true"]');
-    for (const row of adminRows) {
-      row.hidden = !isAdmin;
+    const isAdmin = this._isCurrentUserAdmin();
+    const isVisibleAdmin = this._isVisibleAdminUser();
+    const isLocked = this._isEffectiveLocked();
+
+    const rows = this.shadowRoot.querySelectorAll(".control-row");
+    for (const row of rows) {
+      if (row.dataset.adminOnly === "true") {
+        row.hidden = !isVisibleAdmin;
+      } else if (!isAdmin && isLocked && row.dataset.scope !== "user") {
+        row.hidden = true;
+      } else {
+        row.hidden = false;
+      }
+    }
+
+    const footer = this.shadowRoot.querySelector('[data-role="editor-footer"]');
+    if (footer) {
+      footer.hidden = !isAdmin && isLocked;
     }
   }
 
@@ -481,6 +607,13 @@ class AetherNoiseEditor extends HTMLElement {
         }
         [hidden] {
           display: none !important;
+        }
+        ha-icon {
+          --mdc-icon-size: 16px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
         }
         .editor-root {
           display: flex;
@@ -499,13 +632,25 @@ class AetherNoiseEditor extends HTMLElement {
           justify-content: space-between;
           gap: 12px;
         }
+        .control-row.admin-lock-box {
+          padding: 8px 10px;
+          border-radius: 8px;
+          background: var(--secondary-background-color, #f5f5f5);
+          border: 1px solid var(--divider-color, rgba(0, 0, 0, 0.12));
+        }
         .control-header {
           display: flex;
           align-items: center;
           justify-content: space-between;
+          gap: 6px;
           font-size: 13px;
           font-weight: 500;
           color: var(--primary-text-color, #212121);
+        }
+        .label-with-icon {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
         }
         .value-badge {
           font-variant-numeric: tabular-nums;
@@ -561,6 +706,9 @@ class AetherNoiseEditor extends HTMLElement {
         }
         .reset-btn {
           appearance: none;
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
           border: 1px solid var(--error-color, #db4437);
           border-color: color-mix(in srgb, var(--error-color, #db4437) 45%, transparent);
           background: rgba(219, 68, 55, 0.1);
@@ -579,9 +727,10 @@ class AetherNoiseEditor extends HTMLElement {
         }
       </style>
       <div class="editor-root" data-role="editor-controls"></div>
-      <div class="editor-footer">
+      <div class="editor-footer" data-role="editor-footer">
         <button type="button" class="reset-btn" data-role="reset-defaults" data-haptic="heavy">
-          Reset to Defaults
+          <ha-icon icon="mdi:restore" aria-hidden="true"></ha-icon>
+          <span>Reset to Defaults</span>
         </button>
       </div>
     `;
@@ -592,6 +741,13 @@ class AetherNoiseEditor extends HTMLElement {
     for (const field of EDITOR_SCHEMA) {
       const row = document.createElement("div");
       row.className = field.type === "boolean" ? "control-row inline" : "control-row";
+      if (field.isAdminLock) {
+        row.classList.add("admin-lock-box");
+        row.dataset.role = "admin-lock-row";
+      }
+      if (field.scope === "user") {
+        row.dataset.scope = "user";
+      }
       if (field.adminOnly) {
         row.dataset.adminOnly = "true";
         row.hidden = this._hass?.user?.is_admin !== true;
@@ -601,22 +757,41 @@ class AetherNoiseEditor extends HTMLElement {
         const label = document.createElement("label");
         label.className = "control-header";
         label.setAttribute("for", `ctrl-${field.key}`);
-        label.textContent = field.label;
+        if (field.isAdminLock) {
+          const wrap = document.createElement("span");
+          wrap.className = "label-with-icon";
+          const icon = document.createElement("ha-icon");
+          icon.setAttribute("icon", "mdi:shield-lock-outline");
+          icon.setAttribute("aria-hidden", "true");
+          const txt = document.createElement("span");
+          txt.textContent = field.label;
+          wrap.append(icon, txt);
+          label.appendChild(wrap);
+        } else {
+          label.textContent = field.label;
+        }
 
         const input = document.createElement("input");
         input.type = "checkbox";
         input.id = `ctrl-${field.key}`;
         input.dataset.key = field.key;
+        if (field.isAdminLock) {
+          input.dataset.role = "admin-lock";
+        }
+        if (field.scope === "user") {
+          input.dataset.scope = "user";
+        }
         if (field.key !== "haptics") {
           input.dataset.haptic = "light";
         }
         input.addEventListener("change", () => {
           this._updateField(field.key, input.checked);
+          this._syncAdminVisibility();
           if (field.key === "haptics" && input.checked) {
             this._haptic("light");
           }
           if (
-            field.key === "admin_control_only" &&
+            (field.key === "admin_lock" || field.key === "admin_control_only") &&
             this._hass?.user?.is_admin === true &&
             typeof this._hass?.callWS === "function"
           ) {
@@ -624,7 +799,7 @@ class AetherNoiseEditor extends HTMLElement {
               this._hass.callWS({
                 type: `${INTEGRATION_DOMAIN}/mutate`,
                 action: "update_global_settings",
-                payload: { admin_control_only: input.checked },
+                payload: { [field.key]: input.checked },
               })
             ).catch(() => {});
           }
@@ -724,6 +899,9 @@ class AetherNoiseEditor extends HTMLElement {
 
     const resetBtn = this.shadowRoot.querySelector('[data-role="reset-defaults"]');
     resetBtn.addEventListener("click", () => {
+      if (this._isEffectiveLocked() && !this._isCurrentUserAdmin()) {
+        return;
+      }
       this._resetToDefaults();
     });
 
@@ -734,31 +912,14 @@ class AetherNoiseEditor extends HTMLElement {
 
   _mountPickerControl(slotEl, field) {
     if (!slotEl) return;
-    const useHaSelector =
-      typeof customElements !== "undefined" && Boolean(customElements.get("ha-selector"));
-    const desiredMode = useHaSelector ? "ha-selector" : "datalist";
-    if (slotEl.dataset.pickerMode === desiredMode) return;
+    if (slotEl.dataset.pickerMode === "combobox") return;
 
     slotEl.replaceChildren();
-    slotEl.dataset.pickerMode = desiredMode;
+    slotEl.dataset.pickerMode = "combobox";
     const curVal = String(this._config[field.key] ?? DEFAULT_CONFIG[field.key] ?? "");
 
-    if (useHaSelector) {
-      const sel = document.createElement("ha-selector");
-      sel.id = `ctrl-${field.key}`;
-      sel.dataset.key = field.key;
-      sel.hass = this._hass;
-      sel.label = "";
-      sel.required = false;
-      sel.selector = { entity: field.domain ? { domain: field.domain } : {} };
-      sel.value = curVal;
-      sel.addEventListener("value-changed", (ev) => {
-        ev.stopPropagation();
-        this._updateField(field.key, typeof ev.detail?.value === "string" ? ev.detail.value : "");
-      });
-      slotEl.appendChild(sel);
-      return;
-    }
+    const wrap = document.createElement("div");
+    wrap.style.cssText = "position:relative;display:flex;align-items:center;gap:6px;";
 
     const listId = `datalist-${field.key}`;
     const input = document.createElement("input");
@@ -768,20 +929,49 @@ class AetherNoiseEditor extends HTMLElement {
     input.setAttribute("list", listId);
     input.placeholder = field.placeholder || "Search or select entity...";
     input.value = curVal;
+    input.style.paddingInlineEnd = "30px";
+
+    const clearBtn = document.createElement("button");
+    clearBtn.type = "button";
+    clearBtn.dataset.haptic = "light";
+    clearBtn.title = `Clear ${field.label}`;
+    clearBtn.setAttribute("aria-label", `Clear ${field.label}`);
+    clearBtn.hidden = !curVal;
+    clearBtn.style.cssText =
+      "position:absolute;inset-inline-end:6px;width:22px;height:22px;padding:0;border:none;border-radius:50%;background:transparent;color:var(--secondary-text-color,#727272);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;";
+    const clearIcon = document.createElement("ha-icon");
+    clearIcon.setAttribute("icon", "mdi:close");
+    clearIcon.setAttribute("aria-hidden", "true");
+    clearBtn.appendChild(clearIcon);
+
+    const syncClearVisibility = () => {
+      clearBtn.hidden = !input.value.trim();
+    };
+
+    clearBtn.addEventListener("click", () => {
+      input.value = "";
+      syncClearVisibility();
+      this._updateField(field.key, "");
+    });
+
     input.addEventListener("input", () => {
       const trimmed = input.value.trim();
+      syncClearVisibility();
       if (trimmed === "" || this._hass?.states?.[trimmed]) {
         this._updateField(field.key, trimmed);
       }
     });
     input.addEventListener("change", () => {
-      this._updateField(field.key, input.value.trim());
+      const trimmed = input.value.trim();
+      syncClearVisibility();
+      this._updateField(field.key, trimmed);
     });
 
     const datalist = document.createElement("datalist");
     datalist.id = listId;
     datalist.dataset.datalistFor = field.key;
-    slotEl.append(input, datalist);
+    wrap.append(input, clearBtn, datalist);
+    slotEl.appendChild(wrap);
     this._populateFallbackDatalist(datalist, field);
   }
 
@@ -796,7 +986,7 @@ class AetherNoiseEditor extends HTMLElement {
         )
       : null;
     const optionNodes = [];
-    for (const [entId, st] of Object.entries(states)) {
+    for (const [entId, st] of Object.entries(states).sort(([a], [b]) => a.localeCompare(b))) {
       const dom = entId.split(".")[0].toLowerCase();
       if (domains && !domains.has(dom)) continue;
       const opt = document.createElement("option");
@@ -814,13 +1004,8 @@ class AetherNoiseEditor extends HTMLElement {
       const slotEl = this.shadowRoot.querySelector(`[data-picker-slot-for="${field.key}"]`);
       if (!slotEl) continue;
       this._mountPickerControl(slotEl, field);
-      const sel = slotEl.querySelector("ha-selector");
-      if (sel) {
-        sel.hass = this._hass;
-      } else {
-        const dl = slotEl.querySelector(`[data-datalist-for="${field.key}"]`);
-        this._populateFallbackDatalist(dl, field);
-      }
+      const dl = slotEl.querySelector(`[data-datalist-for="${field.key}"]`);
+      this._populateFallbackDatalist(dl, field);
     }
   }
 
@@ -854,6 +1039,9 @@ class AetherNoiseEditor extends HTMLElement {
   }
 
   _updateField(key, value) {
+    if (this._isEffectiveLocked() && !this._isCurrentUserAdmin() && !USER_SCOPED_KEYS.has(key)) {
+      return;
+    }
     const nextConfig = {
       ...deepClone(this._config),
       [key]: value,
@@ -872,6 +1060,7 @@ class AetherNoiseEditor extends HTMLElement {
     };
     this._config = resetConfig;
     this._syncControlsFromConfig();
+    this._syncAdminVisibility();
     this._emitConfigChanged(resetConfig);
   }
 
@@ -924,12 +1113,14 @@ class AetherNoiseCard extends HTMLElement {
     this._editPreview = false;
     this._pickerPreviewMode = false;
     this._drawerOpen = false;
+    this._watchdogTipOpen = false;
     this._domBuilt = false;
     this._hapticsBound = false;
     this._lastSelectionHaptic = 0;
     this._pendingHaptics = new Map();
 
     this._station = deepClone(DEFAULT_STATION_STATE);
+    this._globalAdminLock = null;
     this._globalAdminOnly = false;
     this._backendHydrated = false;
     this._wsUnsub = null;
@@ -937,9 +1128,17 @@ class AetherNoiseCard extends HTMLElement {
     this._wsSubscribing = false;
     this._pendingMixerPatch = {};
     this._mixerDebounceTimer = null;
+
     this._selectedSpeaker = "";
-    this._selectedVolume = 0.25;
+    this._userPickedSpeaker = false;
+    this._lastConfiguredDefaultSpeaker = "";
     this._selectedDuration = "0";
+
+    this._previewAudio = null;
+    this._previewPlaying = false;
+    this._previewLoading = false;
+    this._previewReqToken = 0;
+
     this._statusNotice = "";
     this._statusNoticeTone = "info";
     this._statusNoticeAutoBroadcast = false;
@@ -986,6 +1185,32 @@ class AetherNoiseCard extends HTMLElement {
     return this._editPreview;
   }
 
+  _isEffectiveAdminLocked() {
+    const cardId = this._config?.card_id || "default";
+    const localLock = readLocalAdminLock(cardId, this._baseSig);
+    if (typeof localLock === "boolean") {
+      return localLock;
+    }
+    if (typeof this._config?.admin_lock === "boolean") {
+      return this._config.admin_lock;
+    }
+    if (typeof this._globalAdminLock === "boolean") {
+      return this._globalAdminLock;
+    }
+    return Boolean(DEFAULT_CONFIG.admin_lock);
+  }
+
+  _syncDefaultSpeakerFromConfig() {
+    const configured = String(this._config?.default_speaker || "").trim();
+    if (configured !== this._lastConfiguredDefaultSpeaker) {
+      this._lastConfiguredDefaultSpeaker = configured;
+      this._userPickedSpeaker = false;
+      this._selectedSpeaker = configured;
+    } else if (configured && !this._userPickedSpeaker) {
+      this._selectedSpeaker = configured;
+    }
+  }
+
   setConfig(config) {
     if (!config || typeof config !== "object") {
       throw new Error(`${CARD_TITLE}: Invalid configuration provided.`);
@@ -1010,18 +1235,25 @@ class AetherNoiseCard extends HTMLElement {
     const localEnv = inEditDialog
       ? null
       : readLocalConfigOverride(resolvedCardId, this._baseSig);
+    const localLock = inEditDialog ? null : readLocalAdminLock(resolvedCardId, this._baseSig);
     this._localOverrideUpdatedAt = localEnv ? localEnv.updated_at : 0;
+
+    const baseLock =
+      typeof localLock === "boolean"
+        ? localLock
+        : Boolean(this._baseConfig.admin_lock ?? DEFAULT_CONFIG.admin_lock);
+    const isAdmin = this._hass?.user?.is_admin === true;
+    const sanitizedLocal = sanitizeOverrideForCaller(localEnv?.config, isAdmin, baseLock);
 
     this._config = {
       ...deepClone(this._baseConfig),
-      ...(localEnv?.config || {}),
+      ...sanitizedLocal,
+      admin_lock: baseLock,
       type: `custom:${CARD_TAG}`,
       card_id: resolvedCardId,
     };
 
-    if (this._config.default_speaker && !this._selectedSpeaker) {
-      this._selectedSpeaker = String(this._config.default_speaker).trim();
-    }
+    this._syncDefaultSpeakerFromConfig();
 
     if (!this._domBuilt) {
       this._buildShadowDOM();
@@ -1082,6 +1314,7 @@ class AetherNoiseCard extends HTMLElement {
       prevHass.user?.id !== hass?.user?.id ||
       prevHass.user?.is_admin !== hass?.user?.is_admin;
     if (userChanged) {
+      this._syncAdminLockUi();
       this._hydrateUserConfigFromHass();
       this._syncControlsFromStation();
     }
@@ -1097,8 +1330,6 @@ class AetherNoiseCard extends HTMLElement {
       this._teardownBackendSubscription();
     }
 
-    // Cross-check `sensor.aether_noise_status` transitions so status never goes stale
-    // even if a WS connection momentarily drops or is unavailable on a Cast receiver.
     const statusObj = hass?.states?.["sensor.aether_noise_status"];
     if (statusObj && prevHass?.states?.["sensor.aether_noise_status"] !== statusObj) {
       if (!this._backendHydrated) {
@@ -1156,6 +1387,7 @@ class AetherNoiseCard extends HTMLElement {
     if ((this._editPreview || this._isInsideEditDialog()) && this._baseConfig) {
       this._localOverrideUpdatedAt = 0;
       this._config = deepClone(this._baseConfig);
+      this._syncDefaultSpeakerFromConfig();
     }
 
     this._setupResizeObserver();
@@ -1189,6 +1421,7 @@ class AetherNoiseCard extends HTMLElement {
 
   disconnectedCallback() {
     this._stopAnimationLoop();
+    this._stopBrowserPreview();
     this._teardownBackendSubscription();
     this._pendingHaptics.clear();
     if (this._holdTimer) {
@@ -1224,10 +1457,210 @@ class AetherNoiseCard extends HTMLElement {
     if (!this.isConnected || this._pickerPreviewMode) return;
     if (typeof document !== "undefined" && document.hidden) {
       this._stopAnimationLoop();
+      if (this._previewPlaying || this._previewLoading) {
+        this._stopBrowserPreview();
+      }
     } else {
       this._lastTimestamp = performance.now();
       this._startAnimationLoop();
       this._refreshBackendState();
+    }
+  }
+
+  _syncAdminLockUi() {
+    if (!this._domBuilt) return;
+    const isAdmin = this._hass?.user?.is_admin === true;
+    const isLocked = this._isEffectiveAdminLocked();
+    const hasUserSettings = USER_SCOPED_KEYS.size > 0;
+    const hideGear = Boolean(this._hass) && isLocked && !isAdmin && !hasUserSettings;
+
+    const gearBtn = this.shadowRoot?.querySelector('[data-role="settings-gear"]');
+    if (gearBtn) {
+      gearBtn.hidden = hideGear;
+    }
+    if (hideGear && this._drawerOpen) {
+      this._toggleDrawer(false);
+    }
+
+    const liveEditor = this.shadowRoot?.querySelector('[data-role="live-editor"]');
+    if (liveEditor && typeof liveEditor._syncAdminVisibility === "function") {
+      liveEditor._syncAdminVisibility();
+    }
+  }
+
+  /* -------------- Browser / Companion App Audio Preview -------------------- */
+
+  _syncPreviewButtonUi() {
+    if (!this._domBuilt) return;
+    const btn = this.shadowRoot?.querySelector('[data-role="preview-btn"]');
+    const icon = this.shadowRoot?.querySelector('[data-role="preview-icon"]');
+    if (!btn || !icon) return;
+
+    const active = Boolean(this._previewPlaying || this._previewLoading);
+    btn.setAttribute("aria-pressed", String(active));
+    btn.dataset.playing = String(active);
+    icon.setAttribute("icon", active ? "mdi:stop" : "mdi:headphones");
+    const labelText = active
+      ? "Stop Browser Soundscape Preview"
+      : "Preview Tonight's Soundscape in Browser / Companion App";
+    btn.title = labelText;
+    btn.setAttribute("aria-label", labelText);
+  }
+
+  _stopBrowserPreview() {
+    this._previewReqToken += 1;
+    this._previewLoading = false;
+    this._previewPlaying = false;
+    if (this._previewAudio) {
+      try {
+        this._previewAudio.pause();
+        this._previewAudio.removeAttribute("src");
+        this._previewAudio.load();
+      } catch (_) {}
+      this._previewAudio = null;
+    }
+    this._syncPreviewButtonUi();
+  }
+
+  _primeAudioElementFromGesture() {
+    if (typeof Audio !== "function") return null;
+    let audio = this._previewAudio;
+    if (!audio) {
+      try {
+        audio = new Audio();
+        audio.preload = "auto";
+        audio.loop = true;
+        audio.playsInline = true;
+        this._previewAudio = audio;
+      } catch (_) {
+        return null;
+      }
+    }
+    try {
+      audio.src = SILENT_UNLOCK_WAV_URI;
+      const playPromise = audio.play();
+      if (playPromise && typeof playPromise.catch === "function") {
+        playPromise.catch(() => {});
+      }
+    } catch (_) {}
+    return audio;
+  }
+
+  async _toggleBrowserPreview() {
+    if (this._isControlLockedForCaller()) {
+      this._haptic("failure");
+      this._setNotice("Station controls are locked to Home Assistant Administrators.", "warning");
+      return;
+    }
+    if (this._previewPlaying || this._previewLoading) {
+      this._stopBrowserPreview();
+      this._setNotice("Preview stopped.", "info", false);
+      return;
+    }
+    if (!this._hass || typeof this._hass.callWS !== "function") {
+      this._setNotice("Home Assistant connection unavailable.", "warning", false);
+      return;
+    }
+
+    const reqToken = ++this._previewReqToken;
+    this._previewLoading = true;
+    this._syncPreviewButtonUi();
+    const audio = this._primeAudioElementFromGesture();
+
+    try {
+      const res = await this._hass.callWS({
+        type: `${INTEGRATION_DOMAIN}/mutate`,
+        action: "preview_soundscape",
+        payload: { include_audio: true },
+        op_id: `${CARD_PREFIX}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      });
+      if (reqToken !== this._previewReqToken || !this.isConnected) {
+        return;
+      }
+      if (res?.state) {
+        this._applyBackendPayload(res.state);
+      }
+
+      const p = res?.meta?.preview;
+      const alpha = p?.effective_params?.noise_alpha ?? "--";
+      const warmth = p?.effective_params?.warmth ?? "--";
+      const seedLabel = p?.seed ? `#${p.seed}` : "Auto";
+      const rawUrl = p?.preview_url || res?.meta?.preview_url || "";
+      const resolvedUrl = resolveSignedEndpointUrl(rawUrl, this._hass);
+
+      let audioStarted = false;
+      if (audio && resolvedUrl) {
+        try {
+          audio.pause();
+          audio.loop = true;
+          audio.src = resolvedUrl;
+          await audio.play();
+          if (reqToken !== this._previewReqToken || !this.isConnected) {
+            this._stopBrowserPreview();
+            return;
+          }
+          audioStarted = true;
+        } catch (_) {
+          audioStarted = false;
+        }
+      }
+
+      this._previewLoading = false;
+      this._previewPlaying = audioStarted;
+      if (!audioStarted && this._previewAudio) {
+        this._stopBrowserPreview();
+      } else {
+        this._syncPreviewButtonUi();
+      }
+
+      this._setNotice(
+        audioStarted
+          ? `Playing Preview · Seed ${seedLabel} · Warmth ${warmth}% (α=${alpha})`
+          : `Tonight's Preview: Seed ${seedLabel} · Warmth ${warmth}% (α=${alpha})`,
+        audioStarted ? "success" : "info",
+        false
+      );
+    } catch (err) {
+      if (reqToken === this._previewReqToken) {
+        this._stopBrowserPreview();
+        this._haptic("failure");
+        this._setNotice(err?.message || "Unable to preview soundscape.", "error", false);
+      }
+    }
+  }
+
+  async _refreshActiveBrowserPreview() {
+    if (!this._previewPlaying || !this._previewAudio || !this._hass?.callWS) return;
+    const reqToken = ++this._previewReqToken;
+    try {
+      const res = await this._hass.callWS({
+        type: `${INTEGRATION_DOMAIN}/mutate`,
+        action: "preview_soundscape",
+        payload: { include_audio: true },
+        op_id: `${CARD_PREFIX}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      });
+      if (reqToken !== this._previewReqToken || !this._previewPlaying || !this._previewAudio) {
+        return;
+      }
+      const p = res?.meta?.preview;
+      const rawUrl = p?.preview_url || res?.meta?.preview_url || "";
+      const resolvedUrl = resolveSignedEndpointUrl(rawUrl, this._hass);
+      if (!resolvedUrl) return;
+
+      this._previewAudio.src = resolvedUrl;
+      this._previewAudio.loop = true;
+      await this._previewAudio.play();
+
+      const alpha = p?.effective_params?.noise_alpha ?? "--";
+      const warmth = p?.effective_params?.warmth ?? "--";
+      const seedLabel = p?.seed ? `#${p.seed}` : "Auto";
+      this._setNotice(
+        `Playing Preview · Seed ${seedLabel} · Warmth ${warmth}% (α=${alpha})`,
+        "success",
+        false
+      );
+    } catch (_) {
+      // Keep current preview running smoothly if an intermediate refresh fails
     }
   }
 
@@ -1308,22 +1741,21 @@ class AetherNoiseCard extends HTMLElement {
     if (!payload || typeof payload !== "object") return;
     if (payload.global_settings && typeof payload.global_settings === "object") {
       this._globalAdminOnly = Boolean(payload.global_settings.admin_control_only);
+      if (typeof payload.global_settings.admin_lock === "boolean") {
+        this._globalAdminLock = payload.global_settings.admin_lock;
+      }
+      this._syncAdminLockUi();
     }
     if (payload.station && typeof payload.station === "object") {
       const nextStation = {
         ...deepClone(DEFAULT_STATION_STATE),
         ...deepClone(payload.station),
       };
-      // Preserve in-flight debounced slider values so remote echoes never snap sliders mid-drag
       for (const [k, v] of Object.entries(this._pendingMixerPatch)) {
         nextStation[k] = v;
       }
-      const hadHydrated = this._backendHydrated;
       this._station = nextStation;
       this._backendHydrated = true;
-      if (!hadHydrated && typeof nextStation.default_sleep_volume === "number") {
-        this._selectedVolume = nextStation.default_sleep_volume;
-      }
 
       const errText =
         typeof nextStation.last_error === "string" ? nextStation.last_error.trim() : "";
@@ -1339,9 +1771,12 @@ class AetherNoiseCard extends HTMLElement {
         } else if (nextStation.is_broadcasting && this._statusNoticeAutoBroadcast) {
           const subs = Array.isArray(nextStation.subscribers) ? nextStation.subscribers : [];
           const anyPlaying = subs.some((s) => s?.state === "playing");
+          const prefix = nextStation.random_override_active ? "Random one-time mix" : "Broadcast";
           this._setNotice(
             anyPlaying
-              ? "Sleep soundscape broadcast active on local LAN."
+              ? `${prefix} active on local LAN${
+                  nextStation.random_override_active ? " (reverts on stop)." : "."
+                }`
               : "Waking speaker receiver and connecting local LAN WAV stream...",
             anyPlaying ? "success" : "info",
             true
@@ -1363,10 +1798,9 @@ class AetherNoiseCard extends HTMLElement {
       ...this._station,
       status: isBcast ? "broadcasting" : "dormant",
       is_broadcasting: isBcast,
+      random_override_active: isBcast ? Boolean(this._station.random_override_active) : false,
       active_speakers: Array.isArray(attrs.active_speakers) ? attrs.active_speakers : [],
-      subscribers: isBcast
-        ? this._station.subscribers
-        : [],
+      subscribers: isBcast ? this._station.subscribers : [],
       subscriber_count: isBcast ? Number(attrs.subscriber_count) || 0 : 0,
       buffer_seconds: isBcast ? this._station.buffer_seconds : 0,
       daily_seed: Number(attrs.seed) || this._station.daily_seed || 0,
@@ -1420,6 +1854,9 @@ class AetherNoiseCard extends HTMLElement {
       if (res?.state) {
         this._applyBackendPayload(res.state);
       }
+      if (this._previewPlaying) {
+        this._refreshActiveBrowserPreview();
+      }
     } catch (err) {
       this._haptic("failure");
       this._setNotice(err?.message || "Unable to update Aether Noise mixer.", "error");
@@ -1435,6 +1872,11 @@ class AetherNoiseCard extends HTMLElement {
     if (!this._hass || typeof this._hass.callWS !== "function") {
       this._setNotice("Home Assistant connection unavailable.", "warning");
       return;
+    }
+    if (action === "start_speakers" || action === "random_speakers") {
+      if (this._previewPlaying || this._previewLoading) {
+        this._stopBrowserPreview();
+      }
     }
     if (hapticKey) {
       this._expectHapticConfirmation(hapticKey);
@@ -1452,24 +1894,22 @@ class AetherNoiseCard extends HTMLElement {
       if (hapticKey) {
         this._confirmPendingHaptic(hapticKey, "success");
       }
-      if (action === "preview_soundscape" && res?.meta?.preview) {
-        const p = res.meta.preview;
-        const alpha = p.effective_params?.noise_alpha ?? "--";
-        const warmth = p.effective_params?.warmth ?? "--";
-        this._setNotice(
-          `Tonight's Preview: Seed #${p.seed} · Warmth ${warmth}% (α=${alpha})`,
-          "info",
-          false
-        );
-      } else if (action === "reroll_seed" && res?.meta?.seed) {
-        this._setNotice(`Rerolled tonight's acoustic seed (#${res.meta.seed}).`, "info", false);
-      } else if (action === "start_speakers") {
+      if (action === "reroll_seed" && res?.meta?.seed) {
+        if (this._previewPlaying) {
+          this._refreshActiveBrowserPreview();
+        } else {
+          this._setNotice(`Rerolled tonight's acoustic seed (#${res.meta.seed}).`, "info", false);
+        }
+      } else if (action === "start_speakers" || action === "random_speakers") {
         const subs = Array.isArray(this._station?.subscribers) ? this._station.subscribers : [];
         const anyPlaying = subs.some((s) => s?.state === "playing");
+        const isRandom = action === "random_speakers" || Boolean(this._station?.random_override_active);
         if (this._station?.is_broadcasting) {
           this._setNotice(
             anyPlaying
-              ? "Sleep soundscape broadcast active on local LAN."
+              ? isRandom
+                ? "Random one-time mix active on local LAN (reverts on stop)."
+                : "Sleep soundscape broadcast active on local LAN."
               : "Waking speaker receiver and connecting local LAN WAV stream...",
             anyPlaying ? "success" : "info",
             true
@@ -1500,8 +1940,9 @@ class AetherNoiseCard extends HTMLElement {
     const noticeEl = this.shadowRoot?.querySelector('[data-role="status-notice"]');
     if (!noticeEl) return;
     noticeEl.textContent = this._statusNotice;
+    noticeEl.title = this._statusNotice;
     noticeEl.dataset.tone = tone;
-    noticeEl.hidden = !this._statusNotice;
+    noticeEl.dataset.empty = String(!this._statusNotice);
   }
 
   /* -------------- Card Picker, Panel & Google Cast Helpers ----------------- */
@@ -1619,6 +2060,7 @@ class AetherNoiseCard extends HTMLElement {
   _applyPickerPreviewMode() {
     if (!this._domBuilt) return;
     this._stopAnimationLoop();
+    this._stopBrowserPreview();
     this._teardownBackendSubscription();
     this.dataset.fullscreen = "false";
     const viewport = this.shadowRoot.querySelector('[data-role="viewport"]');
@@ -1716,6 +2158,13 @@ class AetherNoiseCard extends HTMLElement {
         }
         [hidden] {
           display: none !important;
+        }
+        ha-icon {
+          --mdc-icon-size: 18px;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
         }
         :host([data-fullscreen="true"]) {
           display: block;
@@ -1817,9 +2266,7 @@ class AetherNoiseCard extends HTMLElement {
           min-width: 0;
         }
         .station-icon {
-          width: 20px;
-          height: 20px;
-          flex-shrink: 0;
+          --mdc-icon-size: 20px;
           color: var(--an-primary);
         }
         .title-text {
@@ -1862,8 +2309,8 @@ class AetherNoiseCard extends HTMLElement {
         }
         .visualizer-wrap {
           position: relative;
-          height: 52px;
-          margin: 0 14px 7px;
+          height: 50px;
+          margin: 0 14px 6px;
           border-radius: 10px;
           overflow: hidden;
           border: 1px solid var(--an-border);
@@ -1874,6 +2321,139 @@ class AetherNoiseCard extends HTMLElement {
           display: block;
           width: 100%;
           height: 100%;
+        }
+        .subwave-bar {
+          position: relative;
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          padding: 0 14px 7px;
+          min-width: 0;
+          flex-shrink: 0;
+        }
+        .preview-cluster {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          flex: 1;
+          min-width: 0;
+        }
+        .preview-btn {
+          appearance: none;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 32px;
+          height: 30px;
+          border-radius: 8px;
+          border: 1px solid var(--an-border);
+          background: var(--an-surface);
+          color: var(--an-text);
+          cursor: pointer;
+          flex-shrink: 0;
+          transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+        }
+        .preview-btn ha-icon {
+          --mdc-icon-size: 17px;
+        }
+        .preview-btn:hover {
+          border-color: var(--an-primary);
+          color: var(--an-primary);
+        }
+        .preview-btn[data-playing="true"] {
+          background: var(--an-primary);
+          border-color: var(--an-primary);
+          color: var(--an-on-primary);
+        }
+        .inline-notice {
+          flex: 1;
+          min-width: 0;
+          font-size: 11.5px;
+          line-height: 1.3;
+          color: var(--an-muted);
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .inline-notice[data-empty="true"] {
+          visibility: hidden;
+        }
+        .inline-notice[data-tone="info"] {
+          color: var(--an-text);
+        }
+        .inline-notice[data-tone="warning"] {
+          color: var(--an-warning);
+        }
+        .inline-notice[data-tone="error"] {
+          color: var(--an-error);
+        }
+        .inline-notice[data-tone="success"] {
+          color: var(--an-success);
+        }
+        .watchdog-pill {
+          appearance: none;
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
+          padding: 4px 9px;
+          border-radius: 999px;
+          border: 1px solid var(--an-border);
+          background: color-mix(in srgb, var(--an-primary) 11%, var(--an-bg));
+          color: var(--an-text);
+          font-size: 11.5px;
+          font-weight: 600;
+          cursor: pointer;
+          white-space: nowrap;
+          flex-shrink: 0;
+          transition: background-color 0.15s ease, border-color 0.15s ease;
+        }
+        .watchdog-pill ha-icon {
+          --mdc-icon-size: 14px;
+          color: var(--an-primary);
+        }
+        .watchdog-pill .tip-hint-icon {
+          --mdc-icon-size: 13px;
+          color: var(--an-muted);
+        }
+        .watchdog-pill:hover,
+        .watchdog-pill[aria-expanded="true"] {
+          border-color: var(--an-primary);
+          background: color-mix(in srgb, var(--an-primary) 18%, var(--an-bg));
+        }
+        .watchdog-tip-popover {
+          position: absolute;
+          top: calc(100% - 2px);
+          inset-inline-end: 14px;
+          z-index: 8;
+          width: min(300px, calc(100% - 28px));
+          padding: 10px 12px;
+          border-radius: 10px;
+          background: var(--an-bg);
+          border: 1px solid var(--an-border);
+          box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
+          font-size: 11.5px;
+          line-height: 1.45;
+          color: var(--an-text);
+          box-sizing: border-box;
+        }
+        .watchdog-tip-title {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 6px;
+          font-weight: 600;
+          margin-bottom: 4px;
+          color: var(--an-text);
+        }
+        .watchdog-tip-body {
+          color: var(--an-muted);
+          display: flex;
+          flex-direction: column;
+          gap: 4px;
+        }
+        .watchdog-tip-body strong {
+          color: var(--an-text);
         }
         .console-scroll {
           flex: 1;
@@ -1920,6 +2500,10 @@ class AetherNoiseCard extends HTMLElement {
           color: var(--an-text);
           white-space: nowrap;
         }
+        .metric-pill[data-tone="random"] {
+          background: color-mix(in srgb, var(--an-warning) 16%, var(--an-bg));
+          color: var(--an-warning);
+        }
         .pill-group {
           display: flex;
           flex-wrap: wrap;
@@ -1928,6 +2512,9 @@ class AetherNoiseCard extends HTMLElement {
         }
         .choice-btn {
           appearance: none;
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
           border: 1px solid var(--an-border);
           background: var(--an-bg);
           color: var(--an-text);
@@ -1937,6 +2524,9 @@ class AetherNoiseCard extends HTMLElement {
           font-weight: 500;
           cursor: pointer;
           transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+        }
+        .choice-btn ha-icon {
+          --mdc-icon-size: 14px;
         }
         .choice-btn[aria-pressed="true"] {
           background: var(--an-primary);
@@ -1988,23 +2578,40 @@ class AetherNoiseCard extends HTMLElement {
           gap: 6px;
           align-items: center;
         }
+        .icon-btn,
         .btn-primary,
         .btn-secondary,
         .btn-danger {
           appearance: none;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          gap: 6px;
           border-radius: 8px;
           padding: 6px 11px;
+          min-height: 32px;
           font-size: 12px;
           font-weight: 600;
           cursor: pointer;
           border: 1px solid transparent;
-          transition: opacity 0.15s ease, background-color 0.15s ease;
+          transition: opacity 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
+        }
+        .icon-btn {
+          padding: 6px 9px;
+          background: var(--an-bg);
+          border-color: var(--an-border);
+          color: var(--an-text);
+        }
+        .icon-btn:hover,
+        .btn-secondary:hover {
+          border-color: var(--an-primary);
+          color: var(--an-primary);
         }
         .btn-primary {
           background: var(--an-primary);
           color: var(--an-on-primary);
           flex: 1;
-          min-width: 108px;
+          min-width: 72px;
         }
         .btn-secondary {
           background: var(--an-bg);
@@ -2016,9 +2623,11 @@ class AetherNoiseCard extends HTMLElement {
           border-color: color-mix(in srgb, var(--an-error) 42%, transparent);
           color: var(--an-error);
         }
+        .icon-btn:disabled,
         .btn-primary:disabled,
         .btn-secondary:disabled,
         .btn-danger:disabled,
+        .preview-btn:disabled,
         .choice-btn:disabled {
           opacity: 0.48;
           cursor: not-allowed;
@@ -2034,12 +2643,16 @@ class AetherNoiseCard extends HTMLElement {
           align-items: center;
           gap: 6px;
           max-width: 100%;
-          padding: 3px 6px 3px 9px;
+          padding: 3px 5px 3px 9px;
           border-radius: 999px;
           background: var(--an-bg);
           border: 1px solid var(--an-border);
           font-size: 11.5px;
           color: var(--an-text);
+        }
+        .speaker-chip ha-icon.chip-speaker-icon {
+          --mdc-icon-size: 14px;
+          color: var(--an-primary);
         }
         .speaker-chip-name {
           overflow: hidden;
@@ -2055,13 +2668,15 @@ class AetherNoiseCard extends HTMLElement {
           width: 20px;
           height: 20px;
           border-radius: 50%;
-          font-size: 13px;
-          line-height: 1;
           cursor: pointer;
           display: inline-flex;
           align-items: center;
           justify-content: center;
           flex-shrink: 0;
+          padding: 0;
+        }
+        .chip-stop-btn ha-icon {
+          --mdc-icon-size: 13px;
         }
         .chip-stop-btn:hover {
           color: var(--an-error);
@@ -2076,27 +2691,10 @@ class AetherNoiseCard extends HTMLElement {
           font-size: 11px;
           color: var(--an-muted);
         }
-        .status-notice {
-          font-size: 11.5px;
-          padding: 5px 9px;
-          border-radius: 8px;
-          background: var(--an-surface);
-          border: 1px solid var(--an-border);
-          color: var(--an-text);
-        }
-        .status-notice[data-tone="warning"] {
-          border-color: color-mix(in srgb, var(--an-warning) 45%, transparent);
-          color: var(--an-warning);
-        }
-        .status-notice[data-tone="error"] {
-          border-color: color-mix(in srgb, var(--an-error) 45%, transparent);
-          color: var(--an-error);
-        }
-        .status-notice[data-tone="success"] {
-          border-color: color-mix(in srgb, var(--an-success) 45%, transparent);
-          color: var(--an-success);
-        }
         .choice-btn:focus-visible,
+        .icon-btn:focus-visible,
+        .preview-btn:focus-visible,
+        .watchdog-pill:focus-visible,
         .btn-primary:focus-visible,
         .btn-secondary:focus-visible,
         .btn-danger:focus-visible,
@@ -2128,6 +2726,9 @@ class AetherNoiseCard extends HTMLElement {
           opacity: 0.68;
           transition: opacity 0.2s ease, transform 0.2s ease, background-color 0.2s ease, color 0.2s ease;
         }
+        .settings-gear-btn[hidden] {
+          display: none !important;
+        }
         ha-card:hover .settings-gear-btn,
         .settings-gear-btn:focus-visible,
         .settings-gear-btn[data-active="true"] {
@@ -2138,10 +2739,8 @@ class AetherNoiseCard extends HTMLElement {
         .settings-gear-btn:hover {
           transform: rotate(24deg);
         }
-        .settings-gear-btn svg {
-          width: 17px;
-          height: 17px;
-          fill: currentColor;
+        .settings-gear-btn ha-icon {
+          --mdc-icon-size: 18px;
         }
         .drawer-backdrop {
           position: absolute;
@@ -2197,12 +2796,15 @@ class AetherNoiseCard extends HTMLElement {
         }
         .drawer-close-btn {
           appearance: none;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
           border: 1px solid var(--an-border);
           background: transparent;
           color: var(--an-muted);
-          font-size: 18px;
-          line-height: 1;
-          padding: 4px 8px;
+          width: 30px;
+          height: 30px;
+          padding: 0;
           border-radius: 6px;
           cursor: pointer;
         }
@@ -2230,9 +2832,7 @@ class AetherNoiseCard extends HTMLElement {
           <div class="console-shell" data-role="console-shell">
             <header class="header-bar" data-role="header-bar">
               <div class="title-group">
-                <svg class="station-icon" viewBox="0 0 24 24" aria-hidden="true">
-                  <path fill="currentColor" d="M22,12L20,13L19,14L18,13L17,16L16,13L15,21L14,13L13,15L12,13L11,17L10,13L9,22L8,13L7,19L6,13L5,14L4,13L2,12L4,11L5,10L6,11L7,5L8,11L9,2L10,11L11,7L12,11L13,9L14,11L15,3L16,11L17,8L18,11L19,10L20,11L22,12Z"/>
-                </svg>
+                <ha-icon class="station-icon" icon="mdi:waveform" aria-hidden="true"></ha-icon>
                 <span class="title-text" data-role="title-text"></span>
               </div>
               <div class="status-pill" data-role="status-pill" data-status="dormant">
@@ -2245,9 +2845,60 @@ class AetherNoiseCard extends HTMLElement {
               <canvas data-role="canvas"></canvas>
             </div>
 
-            <div class="console-scroll">
-              <div class="status-notice" data-role="status-notice" hidden></div>
+            <div class="subwave-bar" data-role="subwave-bar">
+              <div class="preview-cluster">
+                <button
+                  type="button"
+                  class="preview-btn"
+                  data-role="preview-btn"
+                  data-haptic="light"
+                  aria-pressed="false"
+                  title="Preview Tonight's Soundscape in Browser / Companion App"
+                  aria-label="Preview Tonight's Soundscape in Browser / Companion App"
+                >
+                  <ha-icon data-role="preview-icon" icon="mdi:headphones" aria-hidden="true"></ha-icon>
+                </button>
+                <div
+                  class="inline-notice"
+                  data-role="status-notice"
+                  data-empty="true"
+                  aria-live="polite"
+                ></div>
+              </div>
 
+              <button
+                type="button"
+                class="watchdog-pill"
+                data-role="watchdog-pill"
+                data-haptic="light"
+                aria-expanded="false"
+                title="Stream Watchdog: Strict — Auto-reconnects dropped Wi-Fi/Cast streams while letting voice or physical stop end playback cleanly. Click for details."
+                aria-label="Stream Watchdog Mode Info"
+              >
+                <ha-icon icon="mdi:shield-sync-outline" aria-hidden="true"></ha-icon>
+                <span data-role="watchdog-badge">Strict</span>
+                <ha-icon class="tip-hint-icon" icon="mdi:information-outline" aria-hidden="true"></ha-icon>
+              </button>
+
+              <div
+                class="watchdog-tip-popover"
+                data-role="watchdog-tip"
+                role="region"
+                aria-label="Stream Watchdog Explanation"
+                hidden
+              >
+                <div class="watchdog-tip-title">
+                  <span>Stream Watchdog (<span data-role="watchdog-tip-mode">Strict</span>)</span>
+                </div>
+                <div class="watchdog-tip-body">
+                  <span>Monitors active local LAN speaker streams and silently reconnects dropped Wi-Fi or Cast sessions.</span>
+                  <span><strong>Strict:</strong> Recovers unexpected drops while letting voice ("Hey Google, stop") or physical stop end playback cleanly.</span>
+                  <span><strong>Aggressive:</strong> Always restarts playback after any drop or external stop until stopped in Home Assistant.</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="console-scroll">
               <section class="section-card" aria-label="Three Layer Sleep Mixer">
                 <div class="row-between">
                   <span class="section-label">1. Masking Bed</span>
@@ -2277,8 +2928,15 @@ class AetherNoiseCard extends HTMLElement {
                 </div>
                 <div class="speaker-grid">
                   <select id="an-sleep-freq" class="compact-select" data-role="freq-select" aria-label="Monaural Sleep Frequency"></select>
-                  <button type="button" class="btn-secondary" data-role="reroll-btn" data-haptic="light" aria-label="Reroll Tonight's Seed">
-                    Reroll Seed
+                  <button
+                    type="button"
+                    class="icon-btn"
+                    data-role="reroll-btn"
+                    data-haptic="light"
+                    title="Reroll Tonight's Seed"
+                    aria-label="Reroll Tonight's Seed"
+                  >
+                    <ha-icon icon="mdi:dice-multiple-outline" aria-hidden="true"></ha-icon>
                   </button>
                 </div>
                 <div class="slider-row">
@@ -2291,33 +2949,47 @@ class AetherNoiseCard extends HTMLElement {
                   <input id="an-drift" type="range" min="0" max="100" step="1" data-role="drift-slider" aria-label="Telemetry Drift" />
                   <span class="metric-pill" data-role="drift-badge">40%</span>
                 </div>
-                <div class="action-row">
-                  <button type="button" class="btn-secondary" data-role="preview-btn" data-haptic="light" aria-label="Preview Tonight's Soundscape">
-                    Preview Tonight's Soundscape
-                  </button>
-                </div>
               </section>
 
               <section class="section-card" aria-label="Multi-Room Speaker Broadcast">
                 <div class="row-between">
                   <span class="section-label">Local LAN Speaker Stream</span>
-                  <span class="metric-pill" data-role="vol-badge">Vol 25%</span>
+                  <span class="metric-pill" data-role="random-badge" data-tone="random" hidden>One-Time Random</span>
                 </div>
                 <div class="speaker-grid">
                   <select class="compact-select" data-role="speaker-select" aria-label="Target Media Player Speaker"></select>
                   <select class="compact-select" data-role="duration-select" aria-label="Sleep Timer Duration"></select>
                 </div>
-                <div class="slider-row">
-                  <label class="slider-label" for="an-sleep-vol">Sleep Ceiling</label>
-                  <input id="an-sleep-vol" type="range" min="0.05" max="0.60" step="0.01" data-role="vol-slider" aria-label="Sleep Volume Ceiling" />
-                  <span class="metric-pill" data-role="watchdog-badge">Strict</span>
-                </div>
                 <div class="action-row">
-                  <button type="button" class="btn-primary" data-role="start-btn" data-haptic="light" aria-label="Start Sleep Soundscape">
-                    Tune In Speaker
+                  <button
+                    type="button"
+                    class="btn-primary"
+                    data-role="start-btn"
+                    data-haptic="light"
+                    title="Tune In Target Speaker"
+                    aria-label="Tune In Target Speaker"
+                  >
+                    <ha-icon icon="mdi:cast-audio" aria-hidden="true"></ha-icon>
                   </button>
-                  <button type="button" class="btn-danger" data-role="stop-all-btn" data-haptic="heavy" aria-label="Stop All Speakers">
-                    Stop All
+                  <button
+                    type="button"
+                    class="btn-secondary"
+                    data-role="random-btn"
+                    data-haptic="light"
+                    title="Start One-Time Random Soundscape (Reverts to Saved Settings on Stop)"
+                    aria-label="Start One-Time Random Soundscape"
+                  >
+                    <ha-icon icon="mdi:shuffle-variant" aria-hidden="true"></ha-icon>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-danger"
+                    data-role="stop-all-btn"
+                    data-haptic="heavy"
+                    title="Stop All Speakers"
+                    aria-label="Stop All Speakers"
+                  >
+                    <ha-icon icon="mdi:stop-circle-outline" aria-hidden="true"></ha-icon>
                   </button>
                 </div>
                 <div class="active-chips" data-role="subscriber-chips"></div>
@@ -2340,9 +3012,7 @@ class AetherNoiseCard extends HTMLElement {
           aria-label="Card Settings"
           title="Card Settings"
         >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84a.48.48 0 0 0-.48.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87a.48.48 0 0 0 .12.61l2.03 1.58c-.05.3-.07.62-.07.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.48-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.03-1.58ZM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2Z"/>
-          </svg>
+          <ha-icon icon="mdi:cog" aria-hidden="true"></ha-icon>
         </button>
 
         <div class="drawer-backdrop" data-role="drawer-backdrop"></div>
@@ -2359,9 +3029,10 @@ class AetherNoiseCard extends HTMLElement {
               class="drawer-close-btn"
               data-role="settings-close"
               data-haptic="light"
+              title="Close Settings"
               aria-label="Close Settings"
             >
-              &times;
+              <ha-icon icon="mdi:close" aria-hidden="true"></ha-icon>
             </button>
           </div>
           <div class="drawer-body" data-role="drawer-body"></div>
@@ -2373,6 +3044,7 @@ class AetherNoiseCard extends HTMLElement {
     this._populateStaticChoiceControls();
     this._bindInteractiveEvents();
     this._domBuilt = true;
+    this._syncAdminLockUi();
   }
 
   _populateStaticChoiceControls() {
@@ -2384,7 +3056,14 @@ class AetherNoiseCard extends HTMLElement {
       btn.dataset.choiceValue = item.value;
       btn.dataset.haptic = "light";
       btn.setAttribute("aria-pressed", "false");
-      btn.textContent = item.label;
+      btn.title = item.label;
+      btn.setAttribute("aria-label", item.label);
+      const icon = document.createElement("ha-icon");
+      icon.setAttribute("icon", item.icon);
+      icon.setAttribute("aria-hidden", "true");
+      const text = document.createElement("span");
+      text.textContent = item.label;
+      btn.append(icon, text);
       btn.addEventListener("click", () => {
         this._queueMixerPatch({ base_type: item.value });
       });
@@ -2399,7 +3078,14 @@ class AetherNoiseCard extends HTMLElement {
       btn.dataset.choiceValue = item.value;
       btn.dataset.haptic = "light";
       btn.setAttribute("aria-pressed", "false");
-      btn.textContent = item.label;
+      btn.title = item.label;
+      btn.setAttribute("aria-label", item.label);
+      const icon = document.createElement("ha-icon");
+      icon.setAttribute("icon", item.icon);
+      icon.setAttribute("aria-hidden", "true");
+      const text = document.createElement("span");
+      text.textContent = item.label;
+      btn.append(icon, text);
       btn.addEventListener("click", () => {
         this._queueMixerPatch({ nature_layer: item.value });
       });
@@ -2424,13 +3110,29 @@ class AetherNoiseCard extends HTMLElement {
     durSelect.value = this._selectedDuration;
   }
 
+  _toggleWatchdogTip(open) {
+    this._watchdogTipOpen = Boolean(open);
+    const pill = this.shadowRoot?.querySelector('[data-role="watchdog-pill"]');
+    const popover = this.shadowRoot?.querySelector('[data-role="watchdog-tip"]');
+    if (pill) {
+      pill.setAttribute("aria-expanded", String(this._watchdogTipOpen));
+    }
+    if (popover) {
+      popover.hidden = !this._watchdogTipOpen;
+    }
+  }
+
   _bindInteractiveEvents() {
     const gearBtn = this.shadowRoot.querySelector('[data-role="settings-gear"]');
     const closeBtn = this.shadowRoot.querySelector('[data-role="settings-close"]');
     const backdrop = this.shadowRoot.querySelector('[data-role="drawer-backdrop"]');
+    const watchdogPill = this.shadowRoot.querySelector('[data-role="watchdog-pill"]');
+    const watchdogTip = this.shadowRoot.querySelector('[data-role="watchdog-tip"]');
 
     gearBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
+      if (gearBtn.hidden) return;
+      this._toggleWatchdogTip(false);
       this._toggleDrawer(!this._drawerOpen);
     });
     closeBtn.addEventListener("click", (ev) => {
@@ -2441,10 +3143,29 @@ class AetherNoiseCard extends HTMLElement {
       ev.stopPropagation();
       this._toggleDrawer(false);
     });
+
+    watchdogPill.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      this._toggleWatchdogTip(!this._watchdogTipOpen);
+    });
+    watchdogTip.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+    });
+    this.shadowRoot.addEventListener("click", () => {
+      if (this._watchdogTipOpen) {
+        this._toggleWatchdogTip(false);
+      }
+    });
+
     this.shadowRoot.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape" && this._drawerOpen) {
-        ev.stopPropagation();
-        this._toggleDrawer(false);
+      if (ev.key === "Escape") {
+        if (this._watchdogTipOpen) {
+          ev.stopPropagation();
+          this._toggleWatchdogTip(false);
+        } else if (this._drawerOpen) {
+          ev.stopPropagation();
+          this._toggleDrawer(false);
+        }
       }
     });
 
@@ -2478,6 +3199,7 @@ class AetherNoiseCard extends HTMLElement {
     const speakerSelect = this.shadowRoot.querySelector('[data-role="speaker-select"]');
     speakerSelect.addEventListener("change", () => {
       this._haptic("selection");
+      this._userPickedSpeaker = true;
       this._selectedSpeaker = speakerSelect.value;
     });
 
@@ -2487,27 +3209,15 @@ class AetherNoiseCard extends HTMLElement {
       this._selectedDuration = durationSelect.value;
     });
 
-    const volSlider = this.shadowRoot.querySelector('[data-role="vol-slider"]');
-    const volBadge = this.shadowRoot.querySelector('[data-role="vol-badge"]');
-    volSlider.addEventListener("input", () => {
-      const val = Number(volSlider.value);
-      this._selectedVolume = val;
-      volBadge.textContent = `Vol ${Math.round(val * 100)}%`;
-      if (String(val) !== volSlider.dataset.lastStep) {
-        volSlider.dataset.lastStep = String(val);
-        this._haptic("selection");
-      }
-    });
-
     this.shadowRoot.querySelector('[data-role="reroll-btn"]').addEventListener("click", () => {
       this._invokeAction("reroll_seed", {}, "reroll");
     });
 
     this.shadowRoot.querySelector('[data-role="preview-btn"]').addEventListener("click", () => {
-      this._invokeAction("preview_soundscape", {});
+      this._toggleBrowserPreview();
     });
 
-    this.shadowRoot.querySelector('[data-role="start-btn"]').addEventListener("click", () => {
+    const startTargetStream = (actionName, hapticKey) => {
       const target = this._selectedSpeaker || this._config.default_speaker || "";
       if (!target) {
         this._haptic("warning");
@@ -2516,14 +3226,21 @@ class AetherNoiseCard extends HTMLElement {
       }
       const dur = Number(this._selectedDuration) || 0;
       this._invokeAction(
-        "start_speakers",
+        actionName,
         {
           entity_ids: [target],
-          sleep_volume: Number(this._selectedVolume) || 0.25,
           duration_minutes: dur,
         },
-        "start"
+        hapticKey
       );
+    };
+
+    this.shadowRoot.querySelector('[data-role="start-btn"]').addEventListener("click", () => {
+      startTargetStream("start_speakers", "start");
+    });
+
+    this.shadowRoot.querySelector('[data-role="random-btn"]').addEventListener("click", () => {
+      startTargetStream("random_speakers", "random");
     });
 
     this.shadowRoot.querySelector('[data-role="stop-all-btn"]').addEventListener("click", () => {
@@ -2540,21 +3257,27 @@ class AetherNoiseCard extends HTMLElement {
     const speakerIds = Object.keys(states)
       .filter((eid) => eid.startsWith("media_player."))
       .sort();
+    const configuredDefault = String(this._config?.default_speaker || "").trim();
 
-    const preferred =
-      (this._selectedSpeaker && states[this._selectedSpeaker] ? this._selectedSpeaker : "") ||
-      (this._config.default_speaker && states[this._config.default_speaker]
-        ? this._config.default_speaker
-        : "") ||
-      speakerIds[0] ||
-      "";
+    let preferred = "";
+    if (this._userPickedSpeaker && this._selectedSpeaker && states[this._selectedSpeaker]) {
+      preferred = this._selectedSpeaker;
+    } else if (configuredDefault && states[configuredDefault]) {
+      preferred = configuredDefault;
+    } else if (configuredDefault && speakerIds.length === 0) {
+      preferred = configuredDefault;
+    } else if (!configuredDefault && this._selectedSpeaker && states[this._selectedSpeaker]) {
+      preferred = this._selectedSpeaker;
+    } else {
+      preferred = speakerIds[0] || "";
+    }
     this._selectedSpeaker = preferred;
 
     const options = [];
     if (speakerIds.length === 0) {
       const emptyOpt = document.createElement("option");
-      emptyOpt.value = "";
-      emptyOpt.textContent = "No media_player detected";
+      emptyOpt.value = configuredDefault || "";
+      emptyOpt.textContent = configuredDefault || "No media_player detected";
       options.push(emptyOpt);
     } else {
       for (const eid of speakerIds) {
@@ -2587,13 +3310,19 @@ class AetherNoiseCard extends HTMLElement {
         statusLabel.textContent = "Lifeboat Loop Active";
       } else if (st.is_broadcasting) {
         statusPill.dataset.status = "broadcasting";
-        statusLabel.textContent = `Broadcasting · ${st.subscriber_count || 0} Room${
+        const modeTag = st.random_override_active ? "Random · " : "Broadcasting · ";
+        statusLabel.textContent = `${modeTag}${st.subscriber_count || 0} Room${
           st.subscriber_count === 1 ? "" : "s"
         }`;
       } else {
         statusPill.dataset.status = "dormant";
         statusLabel.textContent = "Dormant (0% DSP)";
       }
+    }
+
+    const randomBadge = this.shadowRoot.querySelector('[data-role="random-badge"]');
+    if (randomBadge) {
+      randomBadge.hidden = !Boolean(st.is_broadcasting && st.random_override_active);
     }
 
     for (const btn of this.shadowRoot.querySelectorAll('[data-role="base-type-pills"] .choice-btn')) {
@@ -2619,7 +3348,6 @@ class AetherNoiseCard extends HTMLElement {
     syncInput("freq-slider", Math.min(25, Number(st.frequency_level) || 0));
     syncInput("drift-slider", st.telemetry_drift);
     syncInput("freq-select", st.sleep_frequency);
-    syncInput("vol-slider", this._selectedVolume);
 
     const setBadge = (role, text) => {
       const el = this.shadowRoot.querySelector(`[data-role="${role}"]`);
@@ -2627,17 +3355,25 @@ class AetherNoiseCard extends HTMLElement {
     };
 
     const natureChoice = NATURE_LAYER_CHOICES.find((c) => c.value === st.nature_layer);
+    const isAggressive = st.watchdog_mode === "aggressive";
+    const watchdogLabel = isAggressive ? "Aggressive" : "Strict";
     setBadge("warmth-badge", `${Math.round(Number(st.warmth) || 0)}%`);
     setBadge("alpha-badge", `α ${Number(st.noise_alpha ?? 1.43).toFixed(2)}`);
     setBadge("nature-badge", `${Math.round(Number(st.nature_mix) || 0)}%`);
     setBadge("nature-layer-badge", natureChoice ? natureChoice.label : "Ocean");
     setBadge("drift-badge", `${Math.round(Number(st.telemetry_drift) || 0)}%`);
     setBadge("freq-badge", `${Number(st.frequency_level || 0).toFixed(1)}%`);
-    setBadge("vol-badge", `Vol ${Math.round((Number(this._selectedVolume) || 0.25) * 100)}%`);
-    setBadge(
-      "watchdog-badge",
-      st.watchdog_mode === "aggressive" ? "Aggressive" : "Strict"
-    );
+    setBadge("watchdog-badge", watchdogLabel);
+    setBadge("watchdog-tip-mode", watchdogLabel);
+
+    const watchdogPill = this.shadowRoot.querySelector('[data-role="watchdog-pill"]');
+    if (watchdogPill) {
+      const tipSummary = isAggressive
+        ? "Stream Watchdog: Aggressive (Always Recover) — Automatically restarts playback after any drop or external stop until stopped from Home Assistant. Click for details."
+        : "Stream Watchdog: Strict (Voice-Stop Friendly) — Auto-reconnects dropped Wi-Fi/Cast streams while letting 'Hey Google, stop' or physical stop end playback cleanly. Click for details.";
+      watchdogPill.title = tipSummary;
+      watchdogPill.setAttribute("aria-label", tipSummary);
+    }
 
     setBadge("diag-seed", `Seed: ${st.daily_seed ? `#${st.daily_seed}` : "Auto"}`);
     setBadge(
@@ -2648,6 +3384,22 @@ class AetherNoiseCard extends HTMLElement {
     );
     setBadge("diag-reconnects", `Reconnects: ${Number(st.watchdog_reconnects) || 0}`);
 
+    const previewBtn = this.shadowRoot.querySelector('[data-role="preview-btn"]');
+    if (previewBtn) {
+      previewBtn.disabled = locked;
+    }
+    const rerollBtn = this.shadowRoot.querySelector('[data-role="reroll-btn"]');
+    if (rerollBtn) {
+      rerollBtn.disabled = locked;
+    }
+    const startBtn = this.shadowRoot.querySelector('[data-role="start-btn"]');
+    if (startBtn) {
+      startBtn.disabled = locked;
+    }
+    const randomBtn = this.shadowRoot.querySelector('[data-role="random-btn"]');
+    if (randomBtn) {
+      randomBtn.disabled = locked;
+    }
     const stopAllBtn = this.shadowRoot.querySelector('[data-role="stop-all-btn"]');
     if (stopAllBtn) {
       stopAllBtn.disabled = locked || !st.is_broadcasting;
@@ -2678,11 +3430,17 @@ class AetherNoiseCard extends HTMLElement {
       const chip = document.createElement("div");
       chip.className = "speaker-chip";
 
+      const spkIcon = document.createElement("ha-icon");
+      spkIcon.className = "chip-speaker-icon";
+      spkIcon.setAttribute("icon", "mdi:speaker-wireless");
+      spkIcon.setAttribute("aria-hidden", "true");
+
       const nameBtn = document.createElement("span");
       nameBtn.className = "speaker-chip-name";
       nameBtn.tabIndex = 0;
       nameBtn.setAttribute("role", "button");
       nameBtn.setAttribute("aria-label", `Inspect ${friendly}`);
+      nameBtn.title = `Hold to inspect ${friendly}`;
       const subState = sub.state ? ` · ${sub.state}` : "";
       nameBtn.textContent = `${friendly}${subState}`;
 
@@ -2716,7 +3474,10 @@ class AetherNoiseCard extends HTMLElement {
       stopBtn.dataset.haptic = "light";
       stopBtn.setAttribute("aria-label", `Stop ${friendly}`);
       stopBtn.title = `Stop ${friendly}`;
-      stopBtn.textContent = "×";
+      const closeIcon = document.createElement("ha-icon");
+      closeIcon.setAttribute("icon", "mdi:close");
+      closeIcon.setAttribute("aria-hidden", "true");
+      stopBtn.appendChild(closeIcon);
       stopBtn.addEventListener("click", (ev) => {
         ev.stopPropagation();
         this._invokeAction("stop_speakers", {
@@ -2725,7 +3486,7 @@ class AetherNoiseCard extends HTMLElement {
         });
       });
 
-      chip.append(nameBtn, stopBtn);
+      chip.append(spkIcon, nameBtn, stopBtn);
       nodes.push(chip);
     }
 
@@ -2733,6 +3494,12 @@ class AetherNoiseCard extends HTMLElement {
   }
 
   _toggleDrawer(open) {
+    const isAdmin = this._hass?.user?.is_admin === true;
+    const isLocked = this._isEffectiveAdminLocked();
+    if (open && isLocked && !isAdmin && USER_SCOPED_KEYS.size === 0) {
+      return;
+    }
+
     this._drawerOpen = Boolean(open);
     const drawer = this.shadowRoot.querySelector('[data-role="settings-drawer"]');
     const backdrop = this.shadowRoot.querySelector('[data-role="drawer-backdrop"]');
@@ -2750,6 +3517,7 @@ class AetherNoiseCard extends HTMLElement {
         });
         drawerBody.appendChild(liveEditor);
       }
+      liveEditor.hass = this._hass;
       liveEditor.setConfig(this._config);
     }
 
@@ -2766,14 +3534,42 @@ class AetherNoiseCard extends HTMLElement {
     if (!updated || typeof updated !== "object") return;
 
     const cardId = this._config?.card_id || updated.card_id || "default";
+    const isAdmin = this._hass?.user?.is_admin === true;
+    const currentlyLocked = this._isEffectiveAdminLocked();
 
-    this._config = {
-      ...deepClone(DEFAULT_CONFIG),
-      ...deepClone(updated),
-      type: `custom:${CARD_TAG}`,
-      card_id: cardId,
-    };
+    if (!isAdmin && currentlyLocked) {
+      const nextCfg = { ...deepClone(this._config) };
+      for (const k of USER_SCOPED_KEYS) {
+        if (Object.prototype.hasOwnProperty.call(updated, k)) {
+          nextCfg[k] = updated[k];
+        }
+      }
+      this._config = {
+        ...nextCfg,
+        admin_lock: true,
+        type: `custom:${CARD_TAG}`,
+        card_id: cardId,
+      };
+    } else {
+      const nextLock = isAdmin
+        ? Boolean(updated.admin_lock ?? DEFAULT_CONFIG.admin_lock)
+        : currentlyLocked;
+      if (isAdmin) {
+        writeLocalAdminLock(cardId, nextLock, this._baseSig);
+      }
+      const allowedPatch = sanitizeOverrideForCaller(updated, isAdmin, nextLock);
+      this._config = {
+        ...deepClone(DEFAULT_CONFIG),
+        ...deepClone(this._baseConfig),
+        ...allowedPatch,
+        admin_lock: nextLock,
+        type: `custom:${CARD_TAG}`,
+        card_id: cardId,
+      };
+    }
+
     this._applyConfigToView();
+    this._syncAdminLockUi();
 
     const now = Date.now();
     this._localOverrideUpdatedAt = now;
@@ -2871,10 +3667,24 @@ class AetherNoiseCard extends HTMLElement {
       }
 
       if (remoteEnv && remoteEnv.updated_at >= (this._localOverrideUpdatedAt || 0)) {
+        const isAdmin = this._hass?.user?.is_admin === true;
+        const effectiveLock =
+          isAdmin && typeof remoteEnv.config?.admin_lock === "boolean"
+            ? remoteEnv.config.admin_lock
+            : this._isEffectiveAdminLocked();
+        if (isAdmin && typeof remoteEnv.config?.admin_lock === "boolean") {
+          writeLocalAdminLock(cardId, effectiveLock, this._baseSig);
+        }
+        const sanitizedRemote = sanitizeOverrideForCaller(
+          remoteEnv.config,
+          isAdmin,
+          effectiveLock
+        );
         this._localOverrideUpdatedAt = remoteEnv.updated_at;
         this._config = {
           ...deepClone(this._baseConfig || DEFAULT_CONFIG),
-          ...remoteEnv.config,
+          ...sanitizedRemote,
+          admin_lock: effectiveLock,
           type: `custom:${CARD_TAG}`,
           card_id: cardId,
         };
@@ -2884,6 +3694,7 @@ class AetherNoiseCard extends HTMLElement {
           liveEditor.setConfig(this._config);
         }
         this._applyConfigToView();
+        this._syncAdminLockUi();
       }
     } catch (_) {
       this._hydratingUserDataKey = null;
@@ -2935,10 +3746,9 @@ class AetherNoiseCard extends HTMLElement {
       diagStrip.hidden = !this._config.show_diagnostics;
     }
 
-    if (this._config.default_speaker && !this._selectedSpeaker) {
-      this._selectedSpeaker = String(this._config.default_speaker).trim();
-      this._syncSpeakerSelectOptions();
-    }
+    this._syncDefaultSpeakerFromConfig();
+    this._syncSpeakerSelectOptions();
+    this._syncAdminLockUi();
 
     this._cachedThemeColors = this._readThemeColors();
     if (typeof this._resizeCanvasNow === "function") {
@@ -3013,7 +3823,7 @@ class AetherNoiseCard extends HTMLElement {
     }
 
     const st = this._station || DEFAULT_STATION_STATE;
-    const active = Boolean(st.is_broadcasting);
+    const active = Boolean(st.is_broadcasting || this._previewPlaying);
     const speed = active ? 1.35 : 0.35;
     this._wavePhase = (this._wavePhase + dt * speed) % (Math.PI * 200);
 

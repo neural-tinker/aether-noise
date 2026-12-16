@@ -4,13 +4,16 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import math
+import struct
 from typing import Any
 
 import numpy as np
 
 from .const import (
     AUTO_FADE_RAMP_TOTAL_SECONDS,
+    BITS_PER_SAMPLE,
     BaseType,
+    CHANNELS,
     DEFAULT_BASE_TYPE,
     DEFAULT_FREQUENCY_LEVEL,
     DEFAULT_NATURE_LAYER,
@@ -29,6 +32,7 @@ from .const import (
     MIN_NATURE_MIX,
     MIN_WARMTH,
     NatureLayer,
+    PREVIEW_DURATION_SECONDS,
     SAMPLE_RATE,
     SleepFrequency,
 )
@@ -557,3 +561,54 @@ def build_seamless_lifeboat(
     body[:xfade_samples] = body[:xfade_samples] * fade_in + tail * fade_out
 
     return soft_limit(body.astype(np.float32))
+
+
+def build_finite_wav_header(
+    pcm_byte_length: int,
+    sample_rate: int = SAMPLE_RATE,
+    channels: int = CHANNELS,
+    bits_per_sample: int = BITS_PER_SAMPLE,
+) -> bytes:
+    """Build a standard 44-byte finite-length RIFF/WAVE PCM header for browser/WebView playback."""
+    data_len = max(0, int(pcm_byte_length))
+    riff_len = 36 + data_len
+    byte_rate = sample_rate * channels * (bits_per_sample // 8)
+    block_align = channels * (bits_per_sample // 8)
+    return struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        riff_len,
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,
+        channels,
+        sample_rate,
+        byte_rate,
+        block_align,
+        bits_per_sample,
+        b"data",
+        data_len,
+    )
+
+
+def build_preview_wav_bytes(
+    params: SoundscapeParams,
+    duration_seconds: float = PREVIEW_DURATION_SECONDS,
+) -> bytes:
+    """Synthesize a seamless loop-crossfaded 3-layer finite WAV clip for browser/Companion App preview."""
+    loop_samples = max(SAMPLE_RATE * 2, int(round(duration_seconds * SAMPLE_RATE)))
+    xfade_samples = min(loop_samples // 4, int(round(0.75 * SAMPLE_RATE)))
+
+    preview_params = SoundscapeParams(**params.to_dict())
+    synth = AetherNoiseEngine(preview_params, include_monaural=True)
+
+    raw = synth.generate_chunk(loop_samples + xfade_samples)
+    body = raw[:loop_samples].astype(np.float64, copy=True)
+    tail = raw[loop_samples : loop_samples + xfade_samples].astype(np.float64, copy=False)
+
+    theta = np.linspace(0.0, 0.5 * math.pi, xfade_samples, endpoint=False, dtype=np.float64)
+    body[:xfade_samples] = body[:xfade_samples] * np.sin(theta) + tail * np.cos(theta)
+
+    pcm_bytes = float_to_pcm16_bytes(soft_limit(body.astype(np.float32)))
+    return build_finite_wav_header(len(pcm_bytes)) + pcm_bytes

@@ -30,7 +30,6 @@ from .const import (
     ABNORMAL_HTTP_DROP_GRACE_SECONDS,
     CAST_CHIME_SILENCE_SECONDS,
     CONF_DEFAULT_FADE_OUT_MINUTES,
-    CONF_DEFAULT_SLEEP_VOLUME,
     CONF_FADE_IN_SECONDS,
     CONF_INTERNAL_URL_OVERRIDE,
     CONF_MAX_SUBSCRIBERS,
@@ -39,7 +38,6 @@ from .const import (
     DEFAULT_FADE_IN_SECONDS,
     DEFAULT_FADE_OUT_MINUTES,
     DEFAULT_MAX_SUBSCRIBERS,
-    DEFAULT_SLEEP_VOLUME,
     DEFAULT_STOP_FADE_SECONDS,
     DEFAULT_WATCHDOG_MAX_RETRIES,
     DEFAULT_WATCHDOG_MODE,
@@ -47,13 +45,11 @@ from .const import (
     MAX_FADE_IN_SECONDS,
     MAX_FADE_OUT_MINUTES,
     MAX_MAX_SUBSCRIBERS,
-    MAX_SLEEP_VOLUME,
     MAX_WATCHDOG_RETRIES,
     MIN_DURATION_MINUTES,
     MIN_FADE_IN_SECONDS,
     MIN_FADE_OUT_MINUTES,
     MIN_MAX_SUBSCRIBERS,
-    MIN_SLEEP_VOLUME,
     MIN_STOP_FADE_SECONDS,
     MIN_WATCHDOG_RETRIES,
     RECONNECT_VOLUME_RAMP_SECONDS,
@@ -268,10 +264,10 @@ class ManagedSubscriber:
     entity_id: str
     subscriber_id: str
     stream_token: str
-    target_volume: float
     fade_in_seconds: int
     watchdog_mode: str
     duration_minutes: int | None
+    last_known_volume: float | None = None
     state: str = SubscriberState.STARTING.value
     reconnect_count: int = 0
     consecutive_failures: int = 0
@@ -295,7 +291,6 @@ class ManagedSubscriber:
             "entity_id": self.entity_id,
             "subscriber_id": self.subscriber_id[:8],
             "state": self.state,
-            "target_volume": round(self.target_volume, 2),
             "fade_in_seconds": self.fade_in_seconds,
             "watchdog_mode": self.watchdog_mode,
             "duration_minutes": self.duration_minutes,
@@ -304,7 +299,7 @@ class ManagedSubscriber:
 
 
 class SpeakerWatchdogManager:
-    """Manage per-speaker volume clamping, LIVE WAV launch, sleep timers, and silent Cast recovery."""
+    """Manage per-speaker LIVE WAV launch, sleep timers, and silent Cast recovery."""
 
     def __init__(
         self,
@@ -430,32 +425,15 @@ class SpeakerWatchdogManager:
                 err,
             )
 
-    async def _async_clamp_daytime_volume(
-        self,
-        entity_id: str,
-        sleep_volume: float,
-        *,
-        explicit_override: bool,
-    ) -> float:
-        """Clamp target speaker's volume to `sleep_volume` ceiling BEFORE `play_media`."""
-        ceiling = clamp_float(sleep_volume, MIN_SLEEP_VOLUME, MAX_SLEEP_VOLUME)
+    def _read_current_speaker_volume(self, entity_id: str) -> float | None:
+        """Passively read a speaker's current `volume_level` attribute without modifying it."""
         st = self.hass.states.get(entity_id)
-        current_vol: float | None = None
-        if st is not None:
-            raw_vol = st.attributes.get("volume_level")
-            if isinstance(raw_vol, (int, float)):
-                current_vol = float(raw_vol)
-
-        if explicit_override:
-            target = ceiling
-            await self._async_set_speaker_volume(entity_id, target)
-            return target
-
-        if current_vol is None or current_vol > ceiling:
-            await self._async_set_speaker_volume(entity_id, ceiling)
-            return ceiling
-
-        return max(MIN_SLEEP_VOLUME, current_vol)
+        if st is None:
+            return None
+        raw_vol = st.attributes.get("volume_level")
+        if isinstance(raw_vol, (int, float)) and math.isfinite(float(raw_vol)):
+            return clamp_float(float(raw_vol), 0.0, 1.0)
+        return None
 
     async def _async_play_live_stream(self, entity_id: str, stream_url: str) -> None:
         """Start local HTTP WAV playback with Cast `stream_type: LIVE` metadata."""
@@ -572,12 +550,12 @@ class SpeakerWatchdogManager:
         self,
         entity_ids: list[str],
         *,
-        sleep_volume: float | None = None,
         duration_minutes: int | None = None,
         fade_in_seconds: int | None = None,
         watchdog_mode: str | None = None,
+        params_override: SoundscapeParams | None = None,
     ) -> list[str]:
-        """Wake shared DSP station if dormant, clamp volumes, and start LIVE streaming."""
+        """Wake shared DSP station if dormant and start LIVE streaming with PCM fade-in."""
         targets = [
             eid.strip()
             for eid in entity_ids
@@ -606,12 +584,18 @@ class SpeakerWatchdogManager:
 
             if not self.broadcaster.is_broadcasting:
                 self._total_reconnects = 0
-                if self._on_wake_snapshot is not None:
+                if params_override is not None:
+                    params = SoundscapeParams(**params_override.to_dict())
+                elif self._on_wake_snapshot is not None:
                     params = await self._on_wake_snapshot()
                 else:
                     params = self.broadcaster.effective_params
             else:
-                params = self.broadcaster.effective_params
+                if params_override is not None:
+                    params = SoundscapeParams(**params_override.to_dict())
+                    self.broadcaster.update_params(params)
+                else:
+                    params = self.broadcaster.effective_params
 
             resolved_fade_in = int(
                 clamp_float(
@@ -635,17 +619,6 @@ class SpeakerWatchdogManager:
             ):
                 resolved_mode = DEFAULT_WATCHDOG_MODE
 
-            explicit_vol = sleep_volume is not None
-            resolved_vol_ceiling = clamp_float(
-                float(
-                    sleep_volume
-                    if sleep_volume is not None
-                    else cfg.get(CONF_DEFAULT_SLEEP_VOLUME, DEFAULT_SLEEP_VOLUME)
-                ),
-                MIN_SLEEP_VOLUME,
-                MAX_SLEEP_VOLUME,
-            )
-
             resolved_duration: int | None = None
             if duration_minutes is not None:
                 dur_int = int(
@@ -660,6 +633,7 @@ class SpeakerWatchdogManager:
 
             started: list[str] = []
             for entity_id in targets:
+                observed_vol = self._read_current_speaker_volume(entity_id)
                 existing = self._subscribers.get(entity_id)
                 if existing is not None and not existing.disarmed:
                     st_now = self.hass.states.get(entity_id)
@@ -670,21 +644,15 @@ class SpeakerWatchdogManager:
                     cur_existing = self.broadcaster.get_subscriber_by_entity(entity_id)
                     http_alive = bool(cur_existing and cur_existing.stream_connected)
 
-                    target_vol = await self._async_clamp_daytime_volume(
-                        entity_id,
-                        resolved_vol_ceiling,
-                        explicit_override=explicit_vol,
-                    )
-                    existing.target_volume = target_vol
+                    if observed_vol is not None:
+                        existing.last_known_volume = observed_vol
                     existing.watchdog_mode = resolved_mode
                     existing.duration_minutes = resolved_duration
                     self._arm_sleep_timer(existing)
 
                     if ha_playing or http_alive:
                         # Idempotent refresh on genuinely active speaker
-                        self._record_event(
-                            entity_id, "refreshed", f"vol={target_vol:.2f}"
-                        )
+                        self._record_event(entity_id, "refreshed", f"mode={resolved_mode}")
                         started.append(entity_id)
                         continue
 
@@ -705,16 +673,11 @@ class SpeakerWatchdogManager:
                         self._sync_post_launch_entity_state(existing)
                         self._arm_startup_verification(existing, base_url)
                         self._record_event(
-                            entity_id, "restarted_idle_subscriber", f"vol={target_vol:.2f}"
+                            entity_id, "restarted_idle_subscriber", f"mode={resolved_mode}"
                         )
                         started.append(entity_id)
                         continue
 
-                target_vol = await self._async_clamp_daytime_volume(
-                    entity_id,
-                    resolved_vol_ceiling,
-                    explicit_override=explicit_vol,
-                )
                 cursor = self.broadcaster.subscribe_speaker(
                     entity_id,
                     params,
@@ -724,10 +687,10 @@ class SpeakerWatchdogManager:
                     entity_id=entity_id,
                     subscriber_id=cursor.subscriber_id,
                     stream_token=cursor.stream_token,
-                    target_volume=target_vol,
                     fade_in_seconds=resolved_fade_in,
                     watchdog_mode=resolved_mode,
                     duration_minutes=resolved_duration,
+                    last_known_volume=observed_vol,
                     launching=True,
                     has_played=False,
                     stream_ever_connected=False,
@@ -748,7 +711,7 @@ class SpeakerWatchdogManager:
                     self._record_event(
                         entity_id,
                         "started",
-                        f"mode={resolved_mode}, vol={target_vol:.2f}, base={base_url}",
+                        f"mode={resolved_mode}, base={base_url}",
                     )
                     started.append(entity_id)
                 except Exception as err:
@@ -816,6 +779,10 @@ class SpeakerWatchdogManager:
             new_state_obj = event.data.get("new_state")
             if new_state_obj is None:
                 return
+            if managed.state != SubscriberState.RECOVERING.value:
+                raw_vol = new_state_obj.attributes.get("volume_level")
+                if isinstance(raw_vol, (int, float)) and math.isfinite(float(raw_vol)):
+                    managed.last_known_volume = clamp_float(float(raw_vol), 0.0, 1.0)
             old_state_obj = event.data.get("old_state")
             new_state = new_state_obj.state.strip().lower()
             old_state = (
@@ -1086,14 +1053,18 @@ class SpeakerWatchdogManager:
                 managed.launching = True
                 managed.has_played = False
                 managed.stream_ever_connected = False
-                saved_volume = managed.target_volume
+                current_vol = self._read_current_speaker_volume(entity_id)
+                if current_vol is not None:
+                    managed.last_known_volume = current_vol
+                saved_volume = managed.last_known_volume
                 stream_url, base_url = await self._async_build_signed_stream_url(
                     cursor
                 )
 
                 try:
-                    # 1. Mute speaker to 0.0 BEFORE play_media to defeat the Google Cast "bloop" chime
-                    await self._async_set_speaker_volume(entity_id, 0.0)
+                    # 1. If speaker exposes volume_level, mute to 0.0 BEFORE play_media to defeat Cast "bloop" chime
+                    if saved_volume is not None and saved_volume > 0.0:
+                        await self._async_set_speaker_volume(entity_id, 0.0)
 
                     # 2. Launch LIVE local WAV stream
                     await self._async_play_live_stream(entity_id, stream_url)
@@ -1108,26 +1079,26 @@ class SpeakerWatchdogManager:
                         f"attempt={attempt}, reason={reason}, base={base_url}",
                     )
 
-                    # 3. Wait past the ~2 s Cast connection chime window at 0.0 volume
-                    if self._chime_silence_seconds > 0.0:
-                        await asyncio.sleep(self._chime_silence_seconds)
+                    # 3. Wait past the ~2 s Cast connection chime window and restore speaker's own volume
+                    if saved_volume is not None and saved_volume > 0.0:
+                        if self._chime_silence_seconds > 0.0:
+                            await asyncio.sleep(self._chime_silence_seconds)
 
-                    # 4. Smoothly ramp hardware volume back to saved target sleep volume over 6-8 s
-                    steps = self._reconnect_ramp_steps
-                    step_delay = (
-                        self._reconnect_ramp_seconds / steps if steps > 0 else 0.0
-                    )
-                    for step_idx in range(1, steps + 1):
-                        if managed.disarmed or entity_id not in self._subscribers:
-                            return
-                        frac = 0.5 - 0.5 * math.cos(
-                            math.pi * (step_idx / steps)
+                        steps = self._reconnect_ramp_steps
+                        step_delay = (
+                            self._reconnect_ramp_seconds / steps if steps > 0 else 0.0
                         )
-                        await self._async_set_speaker_volume(
-                            entity_id, saved_volume * frac
-                        )
-                        if step_delay > 0.0 and step_idx < steps:
-                            await asyncio.sleep(step_delay)
+                        for step_idx in range(1, steps + 1):
+                            if managed.disarmed or entity_id not in self._subscribers:
+                                return
+                            frac = 0.5 - 0.5 * math.cos(
+                                math.pi * (step_idx / steps)
+                            )
+                            await self._async_set_speaker_volume(
+                                entity_id, saved_volume * frac
+                            )
+                            if step_delay > 0.0 and step_idx < steps:
+                                await asyncio.sleep(step_delay)
 
                     st_after = self.hass.states.get(entity_id)
                     st_after_val = (

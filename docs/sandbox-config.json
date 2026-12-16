@@ -3,8 +3,8 @@
   "domain": "aether_noise",
   "target_type": "integration",
   "card_title": "Aether Noise",
-  "card_description": "Procedural sleep soundscape station with 3-layer mixer and multi-room LIVE WAV fan-out.",
-  "version": "1.0.1",
+  "card_description": "Procedural sleep soundscape station with 3-layer mixer, browser preview, and multi-room LIVE WAV fan-out.",
+  "version": "1.0.2",
   "github_owner": "neural-tinker",
   "repo_name": "aether-noise",
   "repo_url": "https://github.com/neural-tinker/aether-noise",
@@ -23,18 +23,31 @@
     }
   ],
   "extra_entities": {
-    "sensor.aether_noise_status": {
-      "state": "42.5",
+    "media_player.master_bedroom_speaker": {
+      "state": "idle",
       "attributes": {
-        "friendly_name": "Aether Noise Status",
-        "unit_of_measurement": "W"
+        "friendly_name": "Master Bedroom Speaker",
+        "volume_level": 0.25
+      }
+    },
+    "media_player.nursery_speaker": {
+      "state": "idle",
+      "attributes": {
+        "friendly_name": "Nursery Speaker",
+        "volume_level": 0.22
+      }
+    },
+    "sensor.aether_noise_status": {
+      "state": "dormant",
+      "attributes": {
+        "friendly_name": "Aether Noise Status"
       }
     }
   },
   "services": {
     "start": {
       "name": "Start sleep soundscape",
-      "description": "Wake the shared Aether Noise DSP station (if dormant), clamp target speaker volumes to a safe sleep ceiling, and start local LAN LIVE WAV streaming.",
+      "description": "Wake the shared Aether Noise DSP station (if dormant) and start local LAN LIVE WAV streaming with smooth PCM fade-in.",
       "target": {
         "entity": [
           {
@@ -45,20 +58,6 @@
         ]
       },
       "fields": {
-        "sleep_volume": {
-          "name": "Sleep volume ceiling",
-          "description": "Maximum speaker volume level (0.05 to 0.60) clamped before playback starts.",
-          "required": false,
-          "example": 0.25,
-          "selector": {
-            "number": {
-              "min": 0.05,
-              "max": 0.6,
-              "step": 0.01,
-              "mode": "slider"
-            }
-          }
-        },
         "duration_minutes": {
           "name": "Sleep timer duration",
           "description": "Minutes until automatic fade-out begins (0 for all-night playback until stopped, or 15 to 720 minutes).",
@@ -77,7 +76,67 @@
         },
         "fade_in_seconds": {
           "name": "Fade-in duration",
-          "description": "Cosine S-curve fade-in duration in seconds (2 to 15).",
+          "description": "Cosine S-curve PCM fade-in duration in seconds (2 to 15).",
+          "required": false,
+          "example": 5,
+          "selector": {
+            "number": {
+              "min": 2,
+              "max": 15,
+              "step": 1,
+              "unit_of_measurement": "s",
+              "mode": "slider"
+            }
+          }
+        },
+        "watchdog_mode": {
+          "name": "Watchdog mode",
+          "description": "Strict (voice-stop friendly) or Aggressive (always recover until stopped from Home Assistant).",
+          "required": false,
+          "example": "strict",
+          "selector": {
+            "select": {
+              "options": [
+                "strict",
+                "aggressive"
+              ]
+            }
+          }
+        }
+      }
+    },
+    "random": {
+      "name": "Start one-time random soundscape",
+      "description": "Randomize all 3-layer soundscape parameters for this streaming session without overwriting saved defaults, reverting automatically once playback stops.",
+      "target": {
+        "entity": [
+          {
+            "domain": [
+              "media_player"
+            ]
+          }
+        ]
+      },
+      "fields": {
+        "duration_minutes": {
+          "name": "Sleep timer duration",
+          "description": "Minutes until automatic fade-out begins (0 for all-night playback until stopped, or 15 to 720 minutes).",
+          "required": false,
+          "default": 0,
+          "example": 60,
+          "selector": {
+            "number": {
+              "min": 0,
+              "max": 720,
+              "step": 5,
+              "unit_of_measurement": "min",
+              "mode": "box"
+            }
+          }
+        },
+        "fade_in_seconds": {
+          "name": "Fade-in duration",
+          "description": "Cosine S-curve PCM fade-in duration in seconds (2 to 15).",
           "required": false,
           "example": 5,
           "selector": {
@@ -168,11 +227,13 @@
   "initial_integration_state": {
     "revision": 1,
     "global_settings": {
+      "admin_lock": true,
       "admin_control_only": false
     },
     "station": {
       "status": "dormant",
       "is_broadcasting": false,
+      "random_override_active": false,
       "base_type": "colored_noise",
       "warmth": 65,
       "nature_layer": "ocean",
@@ -180,21 +241,21 @@
       "sleep_frequency": "off",
       "frequency_level": 15,
       "telemetry_drift": 40,
-      "default_sleep_volume": 0.25,
       "fade_in_seconds": 5,
       "default_fade_out_minutes": 15,
       "watchdog_mode": "strict",
       "watchdog_max_retries": 4,
       "max_subscribers": 6,
-      "daily_seed": 905573830,
+      "daily_seed": 883603184,
       "reroll_offset": 0,
-      "noise_alpha": 1.4031,
+      "noise_alpha": 1.413,
       "buffer_seconds": 0,
       "lifeboat_active": false,
       "subscriber_count": 0,
       "active_speakers": [],
       "subscribers": [],
       "watchdog_reconnects": 0,
+      "last_error": null,
       "telemetry_summary": {
         "telemetry_drift": 40,
         "weather_condition": null,
@@ -206,18 +267,18 @@
         "sampled_activity_sensors": 0
       },
       "effective_params": {
-        "seed": 905573830,
+        "seed": 883603184,
         "base_type": "colored_noise",
-        "warmth": 63.78,
-        "noise_alpha": 1.4031,
+        "warmth": 64.23,
+        "noise_alpha": 1.413,
         "nature_layer": "ocean",
-        "nature_mix": 36.58,
+        "nature_mix": 35.53,
         "sleep_frequency": "off",
         "frequency_level": 15,
-        "fan_fundamental_hz": 60.74,
-        "ocean_cycle_seconds": 11.05,
-        "carrier_hz": 125.58,
-        "thunder_rate_per_min": 1.33
+        "fan_fundamental_hz": 60.73,
+        "ocean_cycle_seconds": 11.22,
+        "carrier_hz": 124.53,
+        "thunder_rate_per_min": 1.32
       }
     },
     "card_settings": {}

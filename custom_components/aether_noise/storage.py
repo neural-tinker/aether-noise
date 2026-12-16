@@ -9,6 +9,7 @@ from contextlib import suppress
 import copy
 from pathlib import Path
 import re
+import secrets
 import time
 from typing import Any
 
@@ -26,7 +27,6 @@ from .const import (
     CARD_SLUG,
     CONF_BASE_TYPE,
     CONF_DEFAULT_FADE_OUT_MINUTES,
-    CONF_DEFAULT_SLEEP_VOLUME,
     CONF_FADE_IN_SECONDS,
     CONF_FREQUENCY_LEVEL,
     CONF_MAX_SUBSCRIBERS,
@@ -46,7 +46,7 @@ from .const import (
     MAX_FREQUENCY_LEVEL,
     MAX_MAX_SUBSCRIBERS,
     MAX_NATURE_MIX,
-    MAX_SLEEP_VOLUME,
+    MAX_PREVIEW_CACHE_ENTRIES,
     MAX_TELEMETRY_DRIFT,
     MAX_WARMTH,
     MAX_WATCHDOG_RETRIES,
@@ -55,18 +55,24 @@ from .const import (
     MIN_FREQUENCY_LEVEL,
     MIN_MAX_SUBSCRIBERS,
     MIN_NATURE_MIX,
-    MIN_SLEEP_VOLUME,
     MIN_TELEMETRY_DRIFT,
     MIN_WARMTH,
     MIN_WATCHDOG_RETRIES,
     NATURE_LAYER_OPTIONS,
+    PREVIEW_DURATION_SECONDS,
+    PREVIEW_SIGN_EXPIRATION_SECONDS,
     SLEEP_FREQUENCY_OPTIONS,
     STORAGE_KEY,
     STORAGE_VERSION,
     StationStatus,
     WATCHDOG_MODE_OPTIONS,
 )
-from .engine import SoundscapeParams, clamp_float, warmth_to_alpha
+from .engine import (
+    SoundscapeParams,
+    build_preview_wav_bytes,
+    clamp_float,
+    warmth_to_alpha,
+)
 from .telemetry import TelemetrySnapshot, async_snapshot_telemetry, compute_daily_seed
 from .watchdog import SpeakerWatchdogManager
 
@@ -116,15 +122,6 @@ def _normalize_station_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
                 float(src[CONF_TELEMETRY_DRIFT]),
                 MIN_TELEMETRY_DRIFT,
                 MAX_TELEMETRY_DRIFT,
-            ),
-            2,
-        )
-    if CONF_DEFAULT_SLEEP_VOLUME in src:
-        out[CONF_DEFAULT_SLEEP_VOLUME] = round(
-            clamp_float(
-                float(src[CONF_DEFAULT_SLEEP_VOLUME]),
-                MIN_SLEEP_VOLUME,
-                MAX_SLEEP_VOLUME,
             ),
             2,
         )
@@ -230,6 +227,13 @@ class AetherNoiseStationCoordinator:
         self._reroll_date_iso: str = dt_util.now().date().isoformat()
         self._last_snapshot: TelemetrySnapshot | None = None
 
+        # Transient one-time `aether_noise.random` session state (never persisted to `.storage`)
+        self._ephemeral_mixer: dict[str, Any] | None = None
+        self._ephemeral_params: SoundscapeParams | None = None
+
+        # Short-TTL bounded browser/Companion App preview WAV clips (`preview_id -> (expires_mono, wav_bytes)`)
+        self._preview_cache: dict[str, tuple[float, bytes]] = {}
+
         self._data: dict[str, Any] = {
             "schema_version": STORAGE_VERSION,
             "revision": 1,
@@ -248,13 +252,64 @@ class AetherNoiseStationCoordinator:
         )
         self.watchdog.set_config_getter(self.get_merged_config)
 
+    @property
+    def random_override_active(self) -> bool:
+        """Return True while an ephemeral `aether_noise.random` stream session is active."""
+        return bool(
+            self.broadcaster.is_broadcasting
+            and self._ephemeral_mixer is not None
+            and self._ephemeral_params is not None
+        )
+
+    def _clear_ephemeral_override_if_dormant(self) -> None:
+        """Revert transient `aether_noise.random` overrides as soon as streaming stops."""
+        if not self.broadcaster.is_broadcasting:
+            self._ephemeral_mixer = None
+            self._ephemeral_params = None
+
+    def get_preview_wav(self, preview_id: str) -> bytes | None:
+        """Return cached finite preview WAV bytes if present and unexpired."""
+        now = time.monotonic()
+        expired = [k for k, (exp, _) in self._preview_cache.items() if now >= exp]
+        for k in expired:
+            self._preview_cache.pop(k, None)
+        entry = self._preview_cache.get(preview_id)
+        if entry is None:
+            return None
+        return entry[1]
+
+    async def async_create_preview_clip(self, params: SoundscapeParams) -> str:
+        """Synthesize a 12 s seamless 3-layer preview WAV clip in an executor job and cache briefly."""
+        wav_bytes = await self.hass.async_add_executor_job(
+            build_preview_wav_bytes,
+            SoundscapeParams(**params.to_dict()),
+            PREVIEW_DURATION_SECONDS,
+        )
+        now = time.monotonic()
+        expired = [k for k, (exp, _) in self._preview_cache.items() if now >= exp]
+        for k in expired:
+            self._preview_cache.pop(k, None)
+
+        while len(self._preview_cache) >= MAX_PREVIEW_CACHE_ENTRIES:
+            oldest_key = min(
+                self._preview_cache.keys(),
+                key=lambda k: self._preview_cache[k][0],
+            )
+            self._preview_cache.pop(oldest_key, None)
+
+        preview_id = secrets.token_hex(16)
+        self._preview_cache[preview_id] = (
+            now + PREVIEW_SIGN_EXPIRATION_SECONDS + 30.0,
+            wav_bytes,
+        )
+        return f"/api/aether_noise/preview/{preview_id}.wav"
+
     def attach_entry(self, entry: ConfigEntry) -> None:
         """Bind or update the active ConfigEntry and sync option overrides."""
         self.entry = entry
         entry_merged = {**dict(entry.data), **dict(entry.options)}
         current = dict(self._data["station_settings"])
         for opt_key in (
-            CONF_DEFAULT_SLEEP_VOLUME,
             CONF_FADE_IN_SECONDS,
             CONF_DEFAULT_FADE_OUT_MINUTES,
             CONF_WATCHDOG_MODE,
@@ -285,7 +340,14 @@ class AetherNoiseStationCoordinator:
             if isinstance(stored, dict):
                 g_settings = dict(DEFAULT_GLOBAL_SETTINGS)
                 if isinstance(stored.get("global_settings"), dict):
-                    g_settings.update(stored["global_settings"])
+                    if "admin_lock" in stored["global_settings"]:
+                        g_settings["admin_lock"] = bool(
+                            stored["global_settings"]["admin_lock"]
+                        )
+                    if "admin_control_only" in stored["global_settings"]:
+                        g_settings["admin_control_only"] = bool(
+                            stored["global_settings"]["admin_control_only"]
+                        )
                 st_settings = _normalize_station_settings(
                     stored.get("station_settings")
                 )
@@ -314,6 +376,10 @@ class AetherNoiseStationCoordinator:
 
     async def _async_wake_telemetry_params(self) -> SoundscapeParams:
         """Snapshot daily telemetry once when the broadcast wakes from dormant state."""
+        if self._ephemeral_params is not None:
+            self._ensure_pulse_timer()
+            return SoundscapeParams(**self._ephemeral_params.to_dict())
+
         today_iso = dt_util.now().date().isoformat()
         if self._reroll_date_iso != today_iso:
             self._reroll_date_iso = today_iso
@@ -347,6 +413,129 @@ class AetherNoiseStationCoordinator:
             self._last_snapshot = snapshot
         return snapshot
 
+    def _generate_random_ephemeral_soundscape(
+        self,
+    ) -> tuple[dict[str, Any], SoundscapeParams]:
+        """Randomize a one-time sleep-safe 3-layer soundscape without mutating saved defaults."""
+        rng = secrets.SystemRandom()
+        prev_seed = (
+            self._ephemeral_params.seed
+            if self._ephemeral_params is not None
+            else (self._last_snapshot.seed if self._last_snapshot is not None else 0)
+        )
+        seed = rng.randint(1, 0x7FFFFFFF)
+        if seed == prev_seed:
+            seed = ((seed + 7919) & 0x7FFFFFFF) or 1
+
+        base_type = rng.choice(BASE_TYPE_OPTIONS)
+        warmth = round(rng.uniform(20.0, 95.0), 1)
+        nature_layer = rng.choice(NATURE_LAYER_OPTIONS)
+        nature_mix = (
+            0.0
+            if nature_layer == "none"
+            else round(rng.uniform(18.0, 85.0), 1)
+        )
+        sleep_frequency = rng.choice(SLEEP_FREQUENCY_OPTIONS)
+        frequency_level = (
+            0.0
+            if sleep_frequency == "off"
+            else round(rng.uniform(6.0, MAX_FREQUENCY_LEVEL), 1)
+        )
+        telemetry_drift = round(rng.uniform(0.0, 85.0), 1)
+        alpha = warmth_to_alpha(warmth)
+
+        params = SoundscapeParams(
+            seed=seed,
+            base_type=base_type,
+            warmth=warmth,
+            noise_alpha=alpha,
+            nature_layer=nature_layer,
+            nature_mix=nature_mix,
+            sleep_frequency=sleep_frequency,
+            frequency_level=frequency_level,
+            fan_fundamental_hz=round(rng.uniform(56.0, 68.0), 2),
+            ocean_cycle_seconds=round(rng.uniform(9.0, 14.5), 2),
+            carrier_hz=round(rng.uniform(112.0, 138.0), 2),
+            thunder_rate_per_min=round(rng.uniform(1.2, 3.0), 2),
+        )
+        ephemeral_mixer = {
+            CONF_BASE_TYPE: base_type,
+            CONF_WARMTH: warmth,
+            CONF_NATURE_LAYER: nature_layer,
+            CONF_NATURE_MIX: nature_mix,
+            CONF_SLEEP_FREQUENCY: sleep_frequency,
+            CONF_FREQUENCY_LEVEL: frequency_level,
+            CONF_TELEMETRY_DRIFT: telemetry_drift,
+        }
+        return ephemeral_mixer, params
+
+    async def async_start_station(
+        self,
+        entity_ids: list[str],
+        *,
+        duration_minutes: int | None = None,
+        fade_in_seconds: int | None = None,
+        watchdog_mode: str | None = None,
+    ) -> list[str]:
+        """Start streaming using saved station settings (clearing any active random override)."""
+        await self.async_load()
+        was_random = self.random_override_active
+        self._ephemeral_mixer = None
+        self._ephemeral_params = None
+
+        params_override: SoundscapeParams | None = None
+        if was_random and self.broadcaster.is_broadcasting:
+            snap = await self.async_refresh_telemetry_preview()
+            params_override = snap.effective_params
+
+        started = await self.watchdog.async_start_speakers(
+            entity_ids,
+            duration_minutes=duration_minutes,
+            fade_in_seconds=fade_in_seconds,
+            watchdog_mode=watchdog_mode,
+            params_override=params_override,
+        )
+        self._ensure_pulse_timer()
+        self._notify_subscribers()
+        return started
+
+    async def async_start_random(
+        self,
+        entity_ids: list[str],
+        *,
+        duration_minutes: int | None = None,
+        fade_in_seconds: int | None = None,
+        watchdog_mode: str | None = None,
+    ) -> list[str]:
+        """Randomize settings for a one-time streaming session without overwriting saved defaults."""
+        await self.async_load()
+        prev_mixer = self._ephemeral_mixer
+        prev_params = self._ephemeral_params
+        ephemeral_mixer, ephemeral_params = self._generate_random_ephemeral_soundscape()
+        self._ephemeral_mixer = ephemeral_mixer
+        self._ephemeral_params = ephemeral_params
+
+        try:
+            started = await self.watchdog.async_start_speakers(
+                entity_ids,
+                duration_minutes=duration_minutes,
+                fade_in_seconds=fade_in_seconds,
+                watchdog_mode=watchdog_mode,
+                params_override=ephemeral_params,
+            )
+        except Exception:
+            if self.broadcaster.is_broadcasting:
+                self._ephemeral_mixer = prev_mixer
+                self._ephemeral_params = prev_params
+            else:
+                self._ephemeral_mixer = None
+                self._ephemeral_params = None
+            raise
+
+        self._ensure_pulse_timer()
+        self._notify_subscribers()
+        return started
+
     @callback
     def _ensure_pulse_timer(self) -> None:
         """Run a 2 s diagnostic health update timer ONLY while actively broadcasting."""
@@ -367,11 +556,13 @@ class AetherNoiseStationCoordinator:
     @callback
     def _handle_pulse_tick(self, _now: Any) -> None:
         if not self.broadcaster.is_broadcasting:
+            self._clear_ephemeral_override_if_dormant()
             self._ensure_pulse_timer()
         self._notify_subscribers()
 
     @callback
     def _handle_runtime_state_change(self) -> None:
+        self._clear_ephemeral_override_if_dormant()
         self._ensure_pulse_timer()
         self._notify_subscribers()
 
@@ -393,7 +584,7 @@ class AetherNoiseStationCoordinator:
 
     @property
     def station_settings(self) -> dict[str, Any]:
-        """Return a copy of current station mixer & guardrail parameters."""
+        """Return a copy of persisted default station mixer & guardrail parameters."""
         return dict(self._data["station_settings"])
 
     @property
@@ -403,8 +594,20 @@ class AetherNoiseStationCoordinator:
 
     def get_station_status_payload(self) -> dict[str, Any]:
         """Build the unified live station status dictionary for sensors, card UI, and diagnostics."""
+        self._clear_ephemeral_override_if_dormant()
         st = self._data["station_settings"]
         is_bcast = self.broadcaster.is_broadcasting
+        is_random = bool(
+            is_bcast
+            and self._ephemeral_mixer is not None
+            and self._ephemeral_params is not None
+        )
+        active_mixer = (
+            self._ephemeral_mixer
+            if is_random and self._ephemeral_mixer is not None
+            else st
+        )
+
         snap = self._last_snapshot
         today_seed = (
             snap.seed
@@ -436,14 +639,14 @@ class AetherNoiseStationCoordinator:
                 else StationStatus.DORMANT.value
             ),
             "is_broadcasting": is_bcast,
-            "base_type": st[CONF_BASE_TYPE],
-            "warmth": st[CONF_WARMTH],
-            "nature_layer": st[CONF_NATURE_LAYER],
-            "nature_mix": st[CONF_NATURE_MIX],
-            "sleep_frequency": st[CONF_SLEEP_FREQUENCY],
-            "frequency_level": st[CONF_FREQUENCY_LEVEL],
-            "telemetry_drift": st[CONF_TELEMETRY_DRIFT],
-            "default_sleep_volume": st[CONF_DEFAULT_SLEEP_VOLUME],
+            "random_override_active": is_random,
+            "base_type": active_mixer[CONF_BASE_TYPE],
+            "warmth": active_mixer[CONF_WARMTH],
+            "nature_layer": active_mixer[CONF_NATURE_LAYER],
+            "nature_mix": active_mixer[CONF_NATURE_MIX],
+            "sleep_frequency": active_mixer[CONF_SLEEP_FREQUENCY],
+            "frequency_level": active_mixer[CONF_FREQUENCY_LEVEL],
+            "telemetry_drift": active_mixer[CONF_TELEMETRY_DRIFT],
             "fade_in_seconds": st[CONF_FADE_IN_SECONDS],
             "default_fade_out_minutes": st[CONF_DEFAULT_FADE_OUT_MINUTES],
             "watchdog_mode": st[CONF_WATCHDOG_MODE],
@@ -478,7 +681,7 @@ class AetherNoiseStationCoordinator:
     async def async_update_station_parameters(
         self, updates: dict[str, Any]
     ) -> dict[str, Any]:
-        """Update one or more station mixer/guardrail parameters and hot-sync active DSP."""
+        """Update persisted station mixer/guardrail parameters and hot-sync active DSP."""
         await self.async_load()
         async with self._lock:
             merged = dict(self._data["station_settings"])
@@ -487,6 +690,8 @@ class AetherNoiseStationCoordinator:
             self._data["revision"] = int(self._data["revision"]) + 1
             await self._store.async_save(self._data)
 
+        self._ephemeral_mixer = None
+        self._ephemeral_params = None
         snap = await self.async_refresh_telemetry_preview()
         if self.broadcaster.is_broadcasting:
             self.broadcaster.update_params(snap.effective_params)
@@ -505,7 +710,17 @@ class AetherNoiseStationCoordinator:
 
         snap = await self.async_refresh_telemetry_preview()
         if self.broadcaster.is_broadcasting:
-            self.broadcaster.update_params(snap.effective_params)
+            if self.random_override_active and self._ephemeral_params is not None:
+                updated_random = SoundscapeParams(
+                    **{
+                        **self._ephemeral_params.to_dict(),
+                        "seed": snap.seed,
+                    }
+                )
+                self._ephemeral_params = updated_random
+                self.broadcaster.update_params(updated_random)
+            else:
+                self.broadcaster.update_params(snap.effective_params)
         self._notify_subscribers()
         return snap
 
@@ -521,7 +736,10 @@ class AetherNoiseStationCoordinator:
         await self.async_load()
         user_id = user.id if user else None
         is_admin = bool(user and user.is_admin)
-        admin_locked = bool(
+        card_settings_locked = bool(
+            self._data["global_settings"].get("admin_lock", True)
+        )
+        admin_control_locked = bool(
             self._data["global_settings"].get("admin_control_only", False)
         )
 
@@ -537,6 +755,10 @@ class AetherNoiseStationCoordinator:
             if not is_admin:
                 raise Unauthorized
             async with self._lock:
+                if "admin_lock" in payload:
+                    self._data["global_settings"]["admin_lock"] = bool(
+                        payload["admin_lock"]
+                    )
                 if "admin_control_only" in payload:
                     self._data["global_settings"]["admin_control_only"] = bool(
                         payload["admin_control_only"]
@@ -547,10 +769,9 @@ class AetherNoiseStationCoordinator:
             self._notify_subscribers()
             return self.get_state_for_user(user_id), {"revision": self._data["revision"]}
 
-        if admin_locked and not is_admin:
-            raise Unauthorized
-
         if action == "update_card_settings":
+            if (card_settings_locked or admin_control_locked) and not is_admin:
+                raise Unauthorized
             async with self._lock:
                 card_type = _sanitize_slot_id(
                     payload.get("card_type") or CARD_SLUG, CARD_SLUG
@@ -584,6 +805,9 @@ class AetherNoiseStationCoordinator:
             self._notify_subscribers()
             return self.get_state_for_user(user_id), {"revision": self._data["revision"]}
 
+        if admin_control_locked and not is_admin:
+            raise Unauthorized
+
         if action == "update_mixer":
             allowed_keys = {
                 CONF_BASE_TYPE,
@@ -593,7 +817,6 @@ class AetherNoiseStationCoordinator:
                 CONF_SLEEP_FREQUENCY,
                 CONF_FREQUENCY_LEVEL,
                 CONF_TELEMETRY_DRIFT,
-                CONF_DEFAULT_SLEEP_VOLUME,
                 CONF_DEFAULT_FADE_OUT_MINUTES,
                 CONF_WATCHDOG_MODE,
             }
@@ -619,23 +842,38 @@ class AetherNoiseStationCoordinator:
                     float(drift_ov) if drift_ov is not None else None
                 )
             )
-            meta["preview"] = snap.to_dict()
+            preview_dict = snap.to_dict()
+            preview_params = snap.effective_params
+            if (
+                drift_ov is None
+                and self.random_override_active
+                and self._ephemeral_params is not None
+            ):
+                preview_params = self._ephemeral_params
+                preview_dict["seed"] = preview_params.seed
+                preview_dict["effective_params"] = preview_params.to_dict()
+
+            if payload.get("include_audio"):
+                meta["preview_raw_path"] = await self.async_create_preview_clip(
+                    preview_params
+                )
+            meta["preview"] = preview_dict
             return self.get_state_for_user(user_id), meta
 
-        if action == "start_speakers":
+        if action in ("start_speakers", "random_speakers"):
             raw_targets = payload.get("entity_ids") or payload.get("entity_id") or []
             if isinstance(raw_targets, str):
                 raw_targets = [raw_targets]
             if not isinstance(raw_targets, list):
                 raise ValueError("entity_ids must be a list of media_player entity IDs")
+            start_fn = (
+                self.async_start_random
+                if action == "random_speakers"
+                else self.async_start_station
+            )
             try:
-                started = await self.watchdog.async_start_speakers(
+                started = await start_fn(
                     [str(x) for x in raw_targets],
-                    sleep_volume=(
-                        float(payload["sleep_volume"])
-                        if payload.get("sleep_volume") is not None
-                        else None
-                    ),
                     duration_minutes=(
                         int(payload["duration_minutes"])
                         if payload.get("duration_minutes") is not None
@@ -655,6 +893,8 @@ class AetherNoiseStationCoordinator:
             except HomeAssistantError as err:
                 raise ValueError(str(err)) from err
             meta["started"] = started
+            if action == "random_speakers" and self._ephemeral_params is not None:
+                meta["random_params"] = self._ephemeral_params.to_dict()
             async with self._lock:
                 self._record_op_locked(op_id)
             return self.get_state_for_user(user_id), meta
@@ -672,6 +912,7 @@ class AetherNoiseStationCoordinator:
             stopped = await self.watchdog.async_stop_speakers(
                 targets_list, fade_out_seconds=fade_sec
             )
+            self._clear_ephemeral_override_if_dormant()
             meta["stopped"] = stopped
             async with self._lock:
                 self._record_op_locked(op_id)
@@ -690,5 +931,8 @@ class AetherNoiseStationCoordinator:
             with suppress(Exception):
                 self._unsub_pulse()
             self._unsub_pulse = None
+        self._preview_cache.clear()
+        self._ephemeral_mixer = None
+        self._ephemeral_params = None
         await self.watchdog.async_shutdown()
         self._listeners.clear()

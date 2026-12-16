@@ -29,7 +29,6 @@ from .const import (
     ATTR_DURATION_MINUTES,
     ATTR_FADE_IN_SECONDS,
     ATTR_FADE_OUT_SECONDS,
-    ATTR_SLEEP_VOLUME,
     ATTR_TELEMETRY_DRIFT,
     ATTR_WATCHDOG_MODE,
     CARD_SLUG,
@@ -38,15 +37,15 @@ from .const import (
     FRONTEND_SCRIPT_URL,
     MAX_DURATION_MINUTES,
     MAX_FADE_IN_SECONDS,
-    MAX_SLEEP_VOLUME,
     MAX_STOP_FADE_SECONDS,
     MAX_TELEMETRY_DRIFT,
     MIN_FADE_IN_SECONDS,
-    MIN_SLEEP_VOLUME,
     MIN_STOP_FADE_SECONDS,
     MIN_TELEMETRY_DRIFT,
     PREVIEW_SOUNDSCAPE_UI_DESCRIPTION,
+    RANDOM_UI_DESCRIPTION,
     SERVICE_PREVIEW_SOUNDSCAPE,
+    SERVICE_RANDOM,
     SERVICE_START,
     SERVICE_STOP,
     START_UI_DESCRIPTION,
@@ -54,7 +53,7 @@ from .const import (
     STOP_UI_DESCRIPTION,
     WATCHDOG_MODE_OPTIONS,
 )
-from .http_view import AetherNoiseStreamView
+from .http_view import AetherNoisePreviewView, AetherNoiseStreamView
 from .storage import AetherNoiseStationCoordinator, async_remove_all_storage
 from .websocket_api import async_register_websocket_commands
 
@@ -78,10 +77,6 @@ _TARGET_FIELDS: dict[Any, Any] = {
 SERVICE_START_SCHEMA = vol.Schema(
     {
         **_TARGET_FIELDS,
-        vol.Optional(ATTR_SLEEP_VOLUME): vol.All(
-            vol.Coerce(float),
-            vol.Range(min=MIN_SLEEP_VOLUME, max=MAX_SLEEP_VOLUME),
-        ),
         vol.Optional(ATTR_DURATION_MINUTES): vol.All(
             vol.Coerce(int),
             vol.Any(0, vol.Range(min=15, max=MAX_DURATION_MINUTES)),
@@ -94,6 +89,8 @@ SERVICE_START_SCHEMA = vol.Schema(
     },
     extra=vol.ALLOW_EXTRA,
 )
+
+SERVICE_RANDOM_SCHEMA = SERVICE_START_SCHEMA
 
 SERVICE_STOP_SCHEMA = vol.Schema(
     {
@@ -204,13 +201,21 @@ async def _async_unregister_lovelace_resource(hass: HomeAssistant) -> None:
 def _register_services(
     hass: HomeAssistant, coordinator: AetherNoiseStationCoordinator
 ) -> None:
-    """Register `aether_noise.start`, `aether_noise.stop`, and `aether_noise.preview_soundscape`."""
+    """Register `aether_noise.start`, `aether_noise.random`, `aether_noise.stop`, and `aether_noise.preview_soundscape`."""
 
     async def _async_handle_start(call: ServiceCall) -> None:
         targets = await _async_resolve_target_media_players(hass, call)
-        await coordinator.watchdog.async_start_speakers(
+        await coordinator.async_start_station(
             targets,
-            sleep_volume=call.data.get(ATTR_SLEEP_VOLUME),
+            duration_minutes=call.data.get(ATTR_DURATION_MINUTES),
+            fade_in_seconds=call.data.get(ATTR_FADE_IN_SECONDS),
+            watchdog_mode=call.data.get(ATTR_WATCHDOG_MODE),
+        )
+
+    async def _async_handle_random(call: ServiceCall) -> None:
+        targets = await _async_resolve_target_media_players(hass, call)
+        await coordinator.async_start_random(
+            targets,
             duration_minutes=call.data.get(ATTR_DURATION_MINUTES),
             fade_in_seconds=call.data.get(ATTR_FADE_IN_SECONDS),
             watchdog_mode=call.data.get(ATTR_WATCHDOG_MODE),
@@ -252,6 +257,11 @@ def _register_services(
     async_set_service_schema(hass, DOMAIN, SERVICE_START, START_UI_DESCRIPTION)
 
     hass.services.async_register(
+        DOMAIN, SERVICE_RANDOM, _async_handle_random, schema=SERVICE_RANDOM_SCHEMA
+    )
+    async_set_service_schema(hass, DOMAIN, SERVICE_RANDOM, RANDOM_UI_DESCRIPTION)
+
+    hass.services.async_register(
         DOMAIN, SERVICE_STOP, _async_handle_stop, schema=SERVICE_STOP_SCHEMA
     )
     async_set_service_schema(hass, DOMAIN, SERVICE_STOP, STOP_UI_DESCRIPTION)
@@ -285,7 +295,7 @@ async def _async_update_options(
         return
     coordinator.attach_entry(entry)
     snap = await coordinator.async_refresh_telemetry_preview()
-    if coordinator.broadcaster.is_broadcasting:
+    if coordinator.broadcaster.is_broadcasting and not coordinator.random_override_active:
         coordinator.broadcaster.update_params(snap.effective_params)
     coordinator._notify_subscribers()
 
@@ -322,6 +332,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                     ]
                 )
             hass.http.register_view(AetherNoiseStreamView())
+            hass.http.register_view(AetherNoisePreviewView())
         async_register_websocket_commands(hass)
         hass.data[_ROUTES_REGISTERED_KEY] = True
 
@@ -342,7 +353,12 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not unload_ok:
         return False
 
-    for svc in (SERVICE_START, SERVICE_STOP, SERVICE_PREVIEW_SOUNDSCAPE):
+    for svc in (
+        SERVICE_START,
+        SERVICE_RANDOM,
+        SERVICE_STOP,
+        SERVICE_PREVIEW_SOUNDSCAPE,
+    ):
         if hass.services.has_service(DOMAIN, svc):
             hass.services.async_remove(DOMAIN, svc)
 

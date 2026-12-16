@@ -74,7 +74,54 @@ const SANDBOX_MDI_PATHS = Object.freeze({
     "M4 11V8A3 3 0 0 1 7 5H17A3 3 0 0 1 20 8V11A2 2 0 0 1 22 13V18H20V16H4V18H2V13A2 2 0 0 1 4 11M6 8V11H18V8A1 1 0 0 0 17 7H7A1 1 0 0 0 6 8Z",
   "mdi:cart-outline":
     "M17 18A2 2 0 0 1 19 20A2 2 0 0 1 17 22C15.89 22 15 21.1 15 20C15 18.89 15.89 18 17 18M1 2H4.27L5.21 4H20A1 1 0 0 1 21 5C21 5.17 20.95 5.34 20.88 5.5L17.3 11.97C16.96 12.58 16.3 13 15.55 13H8.1L7.2 14.63L7.17 14.75A0.25 0.25 0 0 0 7.42 15H19V17H7C5.89 17 5 16.1 5 15C5 14.65 5.09 14.32 5.24 14.04L6.6 11.59L3 4H1V2M7 18A2 2 0 0 1 9 20A2 2 0 0 1 7 22C5.89 22 5 21.1 5 20C5 18.89 5.89 18 7 18M16 11L18.78 6H6.14L8.5 11H16Z",
+  "mdi:waveform":
+    "M22 12L20 13L19 14L18 13L17 16L16 13L15 21L14 13L13 15L12 14L11 17L10 13L9 22L8 13L7 19L6 13L5 14L4 13L2 12L4 11L5 10L6 11L7 5L8 11L9 2L10 11L11 7L12 10L13 9L14 11L15 3L16 11L17 8L18 11L19 10L20 11L22 12Z",
+  "mdi:cog":
+    "M12 15.5A3.5 3.5 0 0 1 8.5 12A3.5 3.5 0 0 1 12 8.5A3.5 3.5 0 0 1 15.5 12A3.5 3.5 0 0 1 12 15.5M19.43 12.97C19.47 12.65 19.5 12.33 19.5 12C19.5 11.67 19.47 11.34 19.43 11L21.54 9.37C21.73 9.22 21.78 8.95 21.66 8.73L19.66 5.27C19.54 5.05 19.27 4.96 19.05 5.05L16.56 6.05C16.04 5.66 15.5 5.32 14.87 5.07L14.5 2.42C14.46 2.18 14.25 2 14 2H10C9.75 2 9.54 2.18 9.5 2.42L9.13 5.07C8.5 5.32 7.96 5.66 7.44 6.05L4.95 5.05C4.73 4.96 4.46 5.05 4.34 5.27L2.34 8.73C2.21 8.95 2.27 9.22 2.46 9.37L4.57 11C4.53 11.34 4.5 11.67 4.5 12C4.5 12.33 4.53 12.65 4.57 12.97L2.46 14.63C2.27 14.78 2.21 15.05 2.34 15.27L4.34 18.73C4.46 18.95 4.73 19.03 4.95 18.95L7.44 17.94C7.96 18.34 8.5 18.68 9.13 18.93L9.5 21.58C9.54 21.82 9.75 22 10 22H14C14.25 22 14.46 21.82 14.5 21.58L14.87 18.93C15.5 18.67 16.04 18.34 16.56 17.94L19.05 18.95C19.27 19.03 19.54 18.95 19.66 18.73L21.66 15.27C21.78 15.05 21.73 14.78 21.54 14.63L19.43 12.97Z",
+  "mdi:close":
+    "M19 6.41L17.59 5L12 10.59L6.41 5L5 6.41L10.59 12L5 17.59L6.41 19L12 13.41L17.59 19L19 17.59L13.41 12L19 6.41Z",
+  "mdi:headphones":
+    "M12 1C7 1 3 5 3 10V17A3 3 0 0 0 6 20H9V12H5V10A7 7 0 0 1 12 3A7 7 0 0 1 19 10V12H15V20H18A3 3 0 0 0 21 17V10C21 5 17 1 12 1Z",
+  "mdi:stop":
+    "M18 18H6V6H18V18Z",
+  "mdi:stop-circle-outline":
+    "M12 2A10 10 0 0 0 2 12A10 10 0 0 0 12 22A10 10 0 0 0 22 12A10 10 0 0 0 12 2M12 4A8 8 0 0 1 20 12A8 8 0 0 1 12 20A8 8 0 0 1 4 12A8 8 0 0 1 12 4M9 9V15H15V9H9Z",
+  "mdi:cast-audio":
+    "M1 18V21H4A3 3 0 0 0 1 18M1 14V16A5 5 0 0 1 6 21H8A7 7 0 0 0 1 14M1 10V12A9 9 0 0 1 10 21H12C12 14.92 7.07 10 1 10M21 3H3C1.89 3 1 3.89 1 5V8H3V5H21V19H14V21H21A2 2 0 0 0 23 19V5C23 3.89 22.1 3 21 3M17 7A2 2 0 0 0 15 9A2 2 0 0 0 17 11A2 2 0 0 0 19 9A2 2 0 0 0 17 7M17 12A3.5 3.5 0 0 0 13.5 15.5A3.5 3.5 0 0 0 17 19A3.5 3.5 0 0 0 20.5 15.5A3.5 3.5 0 0 0 17 12Z",
+  "mdi:shuffle-variant":
+    "M14.83 13.41L13.42 14.82L16.55 17.95L14.5 20H20V14.5L17.96 16.54L14.83 13.41M14.5 4L16.54 6.04L4 18.59L5.41 20L17.96 7.46L20 9.5V4M10.59 9.17L5.41 4L4 5.41L9.17 10.58L10.59 9.17Z",
+  "mdi:dice-multiple-outline":
+    "M19 3H9A2 2 0 0 0 7 5V15A2 2 0 0 0 9 17H19A2 2 0 0 0 21 15V5A2 2 0 0 0 19 3M19 15H9V5H19V15M11 7.5A1.5 1.5 0 1 1 12.5 9A1.5 1.5 0 0 1 11 7.5M15.5 12A1.5 1.5 0 1 1 17 13.5A1.5 1.5 0 0 1 15.5 12M5 7H3V19A2 2 0 0 0 5 21H17V19H5V7Z",
+  "mdi:shield-sync-outline":
+    "M12 1L3 5V11C3 16.55 6.84 21.74 12 23C17.16 21.74 21 16.55 21 11V5L12 1M19 11C19 15.52 16.02 19.69 12 20.93C7.98 19.69 5 15.52 5 11V6.3L12 3.19L19 6.3V11M12 7A5 5 0 0 0 7 12H9A3 3 0 0 1 12 9V11L15 8L12 5V7M12 17A5 5 0 0 0 17 12H15A3 3 0 0 1 12 15V13L9 16L12 19V17Z",
+  "mdi:shield-lock-outline":
+    "M12 1L3 5V11C3 16.55 6.84 21.74 12 23C17.16 21.74 21 16.55 21 11V5L12 1M19 11C19 15.52 16.02 19.69 12 20.93C7.98 19.69 5 15.52 5 11V6.3L12 3.19L19 6.3V11M12 7A3 3 0 0 0 9 10V11H8V16H16V11H15V10A3 3 0 0 0 12 7M12 8.5A1.5 1.5 0 0 1 13.5 10V11H10.5V10A1.5 1.5 0 0 1 12 8.5Z",
+  "mdi:information-outline":
+    "M11 9H13V7H11M12 20C7.59 20 4 16.41 4 12C4 7.59 7.59 4 12 4C16.41 4 20 7.59 20 12C20 16.41 16.41 20 12 20M12 2A10 10 0 0 0 2 12A10 10 0 0 0 12 22A10 10 0 0 0 22 12A10 10 0 0 0 12 2M11 17H13V11H11V17Z",
+  "mdi:restore":
+    "M13 3A9 9 0 0 0 4 12H1L4.89 15.89L4.96 16.03L9 12H6A7 7 0 0 1 13 5A7 7 0 0 1 20 12A7 7 0 0 1 13 19C11.07 19 9.32 18.21 8.06 16.94L6.64 18.36C8.27 20 10.5 21 13 21A9 9 0 0 0 22 12A9 9 0 0 0 13 3Z",
+  "mdi:grain":
+    "M10 12A2 2 0 1 0 12 10A2 2 0 0 0 10 12M6 8A2 2 0 1 0 8 6A2 2 0 0 0 6 8M6 16A2 2 0 1 0 8 14A2 2 0 0 0 6 16M18 8A2 2 0 1 0 16 6A2 2 0 0 0 18 8M14 20A2 2 0 1 0 12 18A2 2 0 0 0 14 20M14 4A2 2 0 1 0 12 2A2 2 0 0 0 14 4M18 16A2 2 0 1 0 16 14A2 2 0 0 0 18 16Z",
+  "mdi:fan":
+    "M12 11A1 1 0 0 0 11 12A1 1 0 0 0 12 13A1 1 0 0 0 13 12A1 1 0 0 0 12 11M12.5 2C17 2 17.11 5.57 14.75 6.75C13.76 7.24 13.32 8.29 13.13 9.22C13.61 9.42 14.03 9.73 14.35 10.13C18.05 8.13 22.03 8.92 22.03 12.5C22.03 17 18.46 17.1 17.28 14.73C16.78 13.74 15.72 13.3 14.79 13.11C14.59 13.59 14.28 14 13.88 14.34C15.87 18.03 15.08 22 11.5 22C7 22 6.91 18.42 9.27 17.24C10.25 16.75 10.69 15.71 10.89 14.79C10.4 14.59 9.97 14.27 9.65 13.87C5.96 15.85 2 15.07 2 11.5C2 7 5.56 6.89 6.74 9.26C7.24 10.25 8.29 10.68 9.22 10.87C9.41 10.39 9.73 9.97 10.14 9.65C8.15 5.96 8.94 2 12.5 2Z",
+  "mdi:air-filter":
+    "M4 3H20A2 2 0 0 1 22 5V19A2 2 0 0 1 20 21H4A2 2 0 0 1 2 19V5A2 2 0 0 1 4 3M4 5V19H20V5H4M6 7H18V9H6V7M6 11H18V13H6V11M6 15H18V17H6V15Z",
+  "mdi:volume-off":
+    "M12 4L9.91 6.09L12 8.18M4.27 3L3 4.27L7.73 9H3V15H7L12 20V13.27L16.25 17.53C15.58 18.04 14.83 18.46 14 18.7V20.77C15.38 20.45 16.63 19.82 17.68 18.96L19.73 21L21 19.73L12 10.73M19 12C19 12.94 18.8 13.82 18.46 14.64L19.97 16.15C20.62 14.91 21 13.5 21 12C21 7.72 18 4.14 14 3.23V5.29C16.89 6.15 19 8.83 19 12M16.5 12C16.5 10.23 15.5 8.71 14 7.97V10.18L16.45 12.63C16.5 12.43 16.5 12.21 16.5 12Z",
+  "mdi:waves":
+    "M2 15C3.67 15 4.5 14.17 5.33 13.33C6.17 12.5 7 11.67 8.67 11.67C10.33 11.67 11.17 12.5 12 13.33C12.83 14.17 13.67 15 15.33 15C17 15 17.83 14.17 18.67 13.33C19.5 12.5 20.33 11.67 22 11.67V13.67C21 13.67 20.5 14.17 19.67 15C18.83 15.83 17.67 17 15.33 17C13 17 11.83 15.83 11 15C10.17 14.17 9.67 13.67 8.67 13.67C7.67 13.67 7.17 14.17 6.33 15C5.5 15.83 4.33 17 2 17V15M2 9C3.67 9 4.5 8.17 5.33 7.33C6.17 6.5 7 5.67 8.67 5.67C10.33 5.67 11.17 6.5 12 7.33C12.83 8.17 13.67 9 15.33 9C17 9 17.83 8.17 18.67 7.33C19.5 6.5 20.33 5.67 22 5.67V7.67C21 7.67 20.5 8.17 19.67 9C18.83 9.83 17.67 11 15.33 11C13 11 11.83 9.83 11 9C10.17 8.17 9.67 7.67 8.67 7.67C7.67 7.67 7.17 8.17 6.33 9C5.5 9.83 4.33 11 2 11V9Z",
+  "mdi:weather-rainy":
+    "M9 20A1 1 0 0 1 8 21A1 1 0 0 1 7 20V18A1 1 0 0 1 8 17A1 1 0 0 1 9 18V20M13 21A1 1 0 0 1 12 22A1 1 0 0 1 11 21V18A1 1 0 0 1 12 17A1 1 0 0 1 13 18V21M17 20A1 1 0 0 1 16 21A1 1 0 0 1 15 20V18A1 1 0 0 1 16 17A1 1 0 0 1 17 18V20M6 16A5 5 0 0 1 1 11A5 5 0 0 1 6 6C7 3.65 9.3 2 12 2C15.43 2 18.24 4.66 18.5 8.03L19 8A4 4 0 0 1 23 12A4 4 0 0 1 19 16H6Z",
+  "mdi:weather-lightning-rainy":
+    "M6 16A5 5 0 0 1 1 11A5 5 0 0 1 6 6C7 3.65 9.3 2 12 2C15.43 2 18.24 4.66 18.5 8.03L19 8A4 4 0 0 1 23 12A4 4 0 0 1 19 16H17L15 22L16 18H13L15 12H10L8 16H6M6 18H8V21H6V18Z",
+  "mdi:weather-windy":
+    "M4 10A1 1 0 0 1 3 9A1 1 0 0 1 4 8H12A2 2 0 0 0 14 6A2 2 0 0 0 12 4C11.45 4 10.95 4.22 10.59 4.59C10.2 5 9.56 5 9.17 4.59C8.78 4.2 8.78 3.56 9.17 3.17C9.9 2.45 10.9 2 12 2A4 4 0 0 1 16 6A4 4 0 0 1 12 10H4M19 12A1 1 0 0 0 20 11A1 1 0 0 0 19 10H4A1 1 0 0 0 3 11A1 1 0 0 0 4 12H19M14 14H4A1 1 0 0 0 3 15A1 1 0 0 0 4 16H14A2 2 0 0 1 16 18A2 2 0 0 1 14 20C13.45 20 12.95 19.78 12.59 19.41C12.2 19 11.56 19 11.17 19.41C10.78 19.8 10.78 20.44 11.17 20.83C11.9 21.55 12.9 22 14 22A4 4 0 0 0 18 18A4 4 0 0 0 14 14Z",
 });
+
+function resolveSandboxMdiPath(iconName) {
+  const key = String(iconName || "").trim();
+  return SANDBOX_MDI_PATHS[key] || SANDBOX_MDI_PATHS["mdi:gauge"];
+}
 
 function inferSandboxEntityIcon(entityId, stateObj) {
   const explicit = stateObj?.attributes?.icon;
@@ -95,7 +142,7 @@ function inferSandboxEntityIcon(entityId, stateObj) {
 }
 
 function renderSandboxMdiSvg(iconName) {
-  const path = SANDBOX_MDI_PATHS[iconName] || SANDBOX_MDI_PATHS["mdi:gauge"];
+  const path = resolveSandboxMdiPath(iconName);
   return `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${path}"/></svg>`;
 }
 
@@ -386,6 +433,78 @@ if (!customElements.get("ha-card")) {
     }
   }
   customElements.define("ha-card", ForgeSandboxHaCard);
+}
+
+if (!customElements.get("ha-icon")) {
+  class ForgeSandboxHaIcon extends HTMLElement {
+    static get isForgeSandboxShim() {
+      return true;
+    }
+
+    static get observedAttributes() {
+      return ["icon"];
+    }
+
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" });
+      this._icon = "";
+      this.shadowRoot.innerHTML = `
+        <style>
+          :host {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: var(--mdc-icon-size, 24px);
+            height: var(--mdc-icon-size, 24px);
+            line-height: 0;
+            vertical-align: middle;
+          }
+          svg {
+            width: 100%;
+            height: 100%;
+            display: block;
+            fill: currentColor;
+          }
+        </style>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path /></svg>
+      `;
+      this._pathEl = this.shadowRoot.querySelector("path");
+    }
+
+    connectedCallback() {
+      this._syncIcon();
+    }
+
+    attributeChangedCallback() {
+      this._syncIcon();
+    }
+
+    set icon(val) {
+      const next = val ? String(val) : "";
+      this._icon = next;
+      if (this.getAttribute("icon") !== next) {
+        if (next) {
+          this.setAttribute("icon", next);
+        } else {
+          this.removeAttribute("icon");
+        }
+      } else {
+        this._syncIcon();
+      }
+    }
+
+    get icon() {
+      return this._icon || this.getAttribute("icon") || "";
+    }
+
+    _syncIcon() {
+      if (!this._pathEl) return;
+      const name = this._icon || this.getAttribute("icon") || "";
+      this._pathEl.setAttribute("d", resolveSandboxMdiPath(name));
+    }
+  }
+  customElements.define("ha-icon", ForgeSandboxHaIcon);
 }
 
 if (!customElements.get("hui-panel-view")) {
@@ -1903,6 +2022,113 @@ class FakePythonIntegrationBackend {
     };
   }
 
+  _buildOfflinePreviewWavUrl(st) {
+    if (typeof Blob === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
+      return "";
+    }
+    try {
+      if (this._lastPreviewBlobUrl && typeof URL.revokeObjectURL === "function") {
+        try {
+          URL.revokeObjectURL(this._lastPreviewBlobUrl);
+        } catch (_) {}
+      }
+      const sampleRate = 11025;
+      const durationSec = 3;
+      const numSamples = sampleRate * durationSec;
+      const pcm = new Float32Array(numSamples);
+      const eff = st?.effective_params || st || {};
+      const warmth = Math.max(0, Math.min(100, Number(eff.warmth ?? 65))) / 100;
+      const natureMix = Math.max(0, Math.min(100, Number(eff.nature_mix ?? 35))) / 100;
+      const baseType = String(eff.base_type || "colored_noise");
+      const natureLayer = String(eff.nature_layer || "ocean");
+      const sleepFreq = String(eff.sleep_frequency || "off");
+      const freqLevel = Math.max(0, Math.min(25, Number(eff.frequency_level ?? 15))) / 100;
+
+      // Deterministic PRNG seeded from daily_seed
+      let s = (Number(eff.seed || st?.daily_seed || 905573830) >>> 0) || 1337;
+      const rand = () => {
+        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
+        return (s / 4294967296) * 2 - 1;
+      };
+
+      const lpCoeff = 0.04 + (1 - warmth) * 0.24;
+      let lp = 0;
+      let lp2 = 0;
+      const fanHz = 58 + (1 - warmth) * 14;
+      const droneHz = sleepFreq === "delta" ? 110 : sleepFreq === "theta" ? 136 : 124;
+      const beatHz = sleepFreq === "delta" ? 2.5 : sleepFreq === "theta" ? 5.5 : sleepFreq === "auto_fade_ramp" ? 4.0 : 0.6;
+
+      for (let i = 0; i < numSamples; i++) {
+        const t = i / sampleRate;
+        const w = rand();
+        lp += lpCoeff * (w - lp);
+        lp2 += (lpCoeff * 0.6) * (lp - lp2);
+        let sample = lp2 * 1.45;
+        if (baseType === "box_fan" || baseType === "noise_fan") {
+          const fanWeight = baseType === "box_fan" ? 0.45 : 0.24;
+          const hum = Math.sin(2 * Math.PI * fanHz * t) * 0.16 + Math.sin(2 * Math.PI * fanHz * 2 * t) * 0.06;
+          sample = sample * (1 - fanWeight * 0.3) + hum * fanWeight;
+        }
+        if (natureLayer !== "none" && natureMix > 0) {
+          let nat = 0;
+          if (natureLayer === "ocean") {
+            const swell = 0.5 + 0.5 * Math.sin(2 * Math.PI * (t / durationSec));
+            nat = lp * (0.35 + 0.65 * swell);
+          } else if (natureLayer === "rain" || natureLayer === "rain_thunder") {
+            nat = (w * 0.35 + lp * 0.65) * 0.7;
+          } else if (natureLayer === "wind") {
+            const gust = 0.4 + 0.6 * (0.5 + 0.5 * Math.sin(2 * Math.PI * (t / durationSec) + 0.9));
+            nat = lp2 * 1.15 * gust;
+          }
+          sample = sample * (1 - natureMix * 0.45) + nat * (natureMix * 0.85);
+        }
+        if (sleepFreq !== "off" && freqLevel > 0) {
+          const env = 0.5 + 0.5 * Math.sin(2 * Math.PI * beatHz * t);
+          sample += Math.sin(2 * Math.PI * droneHz * t) * freqLevel * 0.35 * (0.65 + 0.35 * env);
+        }
+        pcm[i] = Math.tanh(sample * 0.65) * 0.42;
+      }
+
+      // 120ms equal-power loop crossfade at boundaries for seamless looping
+      const fadeSamples = Math.min(Math.floor(sampleRate * 0.12), Math.floor(numSamples / 4));
+      for (let i = 0; i < fadeSamples; i++) {
+        const k = i / fadeSamples;
+        const idxEnd = numSamples - fadeSamples + i;
+        pcm[i] = pcm[i] * k + pcm[idxEnd] * (1 - k);
+      }
+
+      const dataBytes = numSamples * 2;
+      const buffer = new ArrayBuffer(44 + dataBytes);
+      const view = new DataView(buffer);
+      const writeStr = (off, str) => {
+        for (let i = 0; i < str.length; i++) view.setUint8(off + i, str.charCodeAt(i));
+      };
+      writeStr(0, "RIFF");
+      view.setUint32(4, 36 + dataBytes, true);
+      writeStr(8, "WAVE");
+      writeStr(12, "fmt ");
+      view.setUint32(16, 16, true);
+      view.setUint16(20, 1, true);
+      view.setUint16(22, 1, true);
+      view.setUint32(24, sampleRate, true);
+      view.setUint32(28, sampleRate * 2, true);
+      view.setUint16(32, 2, true);
+      view.setUint16(34, 16, true);
+      writeStr(36, "data");
+      view.setUint32(40, dataBytes, true);
+      let off = 44;
+      for (let i = 0; i < numSamples; i++, off += 2) {
+        const clamped = Math.max(-1, Math.min(1, pcm[i]));
+        view.setInt16(off, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+      }
+      const blob = new Blob([buffer], { type: "audio/wav" });
+      this._lastPreviewBlobUrl = URL.createObjectURL(blob);
+      return this._lastPreviewBlobUrl;
+    } catch (_) {
+      return "";
+    }
+  }
+
   mutate(user, action, payload = {}, opId = null) {
     if (opId && this.processedOps.includes(opId)) {
       return {
@@ -1944,7 +2170,6 @@ class FakePythonIntegrationBackend {
         "sleep_frequency",
         "frequency_level",
         "telemetry_drift",
-        "default_sleep_volume",
         "default_fade_out_minutes",
         "watchdog_mode",
       ];
@@ -1954,8 +2179,6 @@ class FakePythonIntegrationBackend {
             st[k] = Math.max(0, Math.min(25, Number(payload[k])));
           } else if (k === "warmth" || k === "nature_mix" || k === "telemetry_drift") {
             st[k] = Math.max(0, Math.min(100, Number(payload[k])));
-          } else if (k === "default_sleep_volume") {
-            st[k] = Math.max(0.05, Math.min(0.6, Number(payload[k])));
           } else {
             st[k] = payload[k];
           }
@@ -1970,9 +2193,26 @@ class FakePythonIntegrationBackend {
       extraMeta = { seed: st.daily_seed };
     } else if (lowerAct === "preview_soundscape" && this.state.station) {
       const preview = this._recomputeAetherStation(payload.telemetry_drift ?? null);
-      extraMeta = { preview };
-    } else if ((lowerAct === "start_speakers" || lowerAct === "start") && this.state.station) {
+      if (payload.include_audio) {
+        const wavUrl = this._buildOfflinePreviewWavUrl(this.state.station);
+        if (wavUrl) {
+          preview.preview_url = wavUrl;
+          extraMeta = { preview, preview_url: wavUrl };
+        } else {
+          extraMeta = { preview };
+        }
+      } else {
+        extraMeta = { preview };
+      }
+    } else if (
+      (lowerAct === "start_speakers" ||
+        lowerAct === "start" ||
+        lowerAct === "random_speakers" ||
+        lowerAct === "random") &&
+      this.state.station
+    ) {
       const st = this.state.station;
+      const isRandom = lowerAct === "random_speakers" || lowerAct === "random";
       const rawTargets = payload.entity_ids || payload.entity_id || [];
       const targets = (Array.isArray(rawTargets) ? rawTargets : [rawTargets])
         .map((x) => String(x || "").trim())
@@ -1980,10 +2220,29 @@ class FakePythonIntegrationBackend {
       if (targets.length === 0) {
         throw new Error("At least one media_player target is required.");
       }
-      const vol = Math.max(
-        0.05,
-        Math.min(0.6, Number(payload.sleep_volume ?? st.default_sleep_volume ?? 0.25))
-      );
+      if (isRandom) {
+        if (!this._savedRandomMixer) {
+          this._savedRandomMixer = {
+            base_type: st.base_type,
+            warmth: st.warmth,
+            nature_layer: st.nature_layer,
+            nature_mix: st.nature_mix,
+            sleep_frequency: st.sleep_frequency,
+            frequency_level: st.frequency_level,
+            telemetry_drift: st.telemetry_drift,
+          };
+        }
+        const bases = ["colored_noise", "box_fan", "noise_fan"];
+        const natures = ["none", "ocean", "rain", "rain_thunder", "wind"];
+        const freqs = ["off", "theta", "delta", "warm_drone", "auto_fade_ramp"];
+        st.base_type = bases[Math.floor(Math.random() * bases.length)];
+        st.warmth = Math.round(25 + Math.random() * 65);
+        st.nature_layer = natures[Math.floor(Math.random() * natures.length)];
+        st.nature_mix = st.nature_layer === "none" ? 0 : Math.round(20 + Math.random() * 55);
+        st.sleep_frequency = freqs[Math.floor(Math.random() * freqs.length)];
+        st.frequency_level = st.sleep_frequency === "off" ? 0 : Math.round((8 + Math.random() * 14) * 2) / 2;
+        st.random_override_active = true;
+      }
       const dur = Math.max(0, Number(payload.duration_minutes ?? 0));
       const mode = String(payload.watchdog_mode || st.watchdog_mode || "strict");
       const existing = new Map((st.subscribers || []).map((s) => [s.entity_id, s]));
@@ -1992,7 +2251,6 @@ class FakePythonIntegrationBackend {
           entity_id: eid,
           subscriber_id: eid.slice(-8),
           state: "playing",
-          target_volume: Number(vol.toFixed(2)),
           fade_in_seconds: Number(payload.fade_in_seconds ?? st.fade_in_seconds ?? 5),
           watchdog_mode: mode,
           duration_minutes: dur,
@@ -2010,7 +2268,7 @@ class FakePythonIntegrationBackend {
         st.buffer_seconds = 24.0;
       }
       this._recomputeAetherStation();
-      extraMeta = { started: targets };
+      extraMeta = { started: targets, random_override_active: Boolean(st.random_override_active) };
     } else if ((lowerAct === "stop_speakers" || lowerAct === "stop") && this.state.station) {
       const st = this.state.station;
       const rawTargets = payload.entity_ids || payload.entity_id || null;
@@ -2031,6 +2289,12 @@ class FakePythonIntegrationBackend {
       if (!st.is_broadcasting) {
         st.buffer_seconds = 0.0;
         st.lifeboat_active = false;
+        if (st.random_override_active && this._savedRandomMixer) {
+          Object.assign(st, this._savedRandomMixer);
+          this._savedRandomMixer = null;
+        }
+        st.random_override_active = false;
+        this._recomputeAetherStation();
       }
       extraMeta = { stopped: targets && targets.length ? targets : prev };
     } else if (lowerAct === "toggle_lifeboat" && this.state.station) {
@@ -3332,7 +3596,6 @@ async function bootstrapSandbox() {
           } else {
             pyBackend.mutate(getActiveUser(), "start_speakers", {
               entity_ids: [eid],
-              sleep_volume: st.default_sleep_volume ?? 0.25,
               duration_minutes: 60,
             });
           }

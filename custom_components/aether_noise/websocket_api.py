@@ -2,15 +2,20 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 
 from homeassistant.components import websocket_api
+from homeassistant.components.http.auth import (
+    STORAGE_KEY as HTTP_AUTH_STORAGE_KEY,
+    async_sign_path,
+)
 from homeassistant.components.websocket_api import ActiveConnection
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import Unauthorized
 import voluptuous as vol
 
-from .const import DOMAIN
+from .const import DOMAIN, PREVIEW_SIGN_EXPIRATION_SECONDS
 from .storage import AetherNoiseStationCoordinator
 
 
@@ -19,6 +24,32 @@ def _get_coordinator(hass: HomeAssistant) -> AetherNoiseStationCoordinator | Non
     if not isinstance(domain_data, dict):
         return None
     return domain_data.get("coordinator")
+
+
+def _sign_preview_path_for_caller(
+    hass: HomeAssistant,
+    raw_path: str,
+    connection: ActiveConnection,
+) -> str:
+    """Issue a short-lived per-caller signed preview WAV URL (`?authSig=...`)."""
+    refresh_token_id = getattr(connection, "refresh_token_id", None)
+    try:
+        if refresh_token_id:
+            return async_sign_path(
+                hass,
+                raw_path,
+                timedelta(seconds=PREVIEW_SIGN_EXPIRATION_SECONDS),
+                refresh_token_id=refresh_token_id,
+            )
+        use_content_user = HTTP_AUTH_STORAGE_KEY in hass.data
+        return async_sign_path(
+            hass,
+            raw_path,
+            timedelta(seconds=PREVIEW_SIGN_EXPIRATION_SECONDS),
+            use_content_user=use_content_user,
+        )
+    except Exception:
+        return raw_path
 
 
 @callback
@@ -142,5 +173,12 @@ async def ws_mutate(
             str(err),
         )
         return
+
+    raw_preview_path = meta.pop("preview_raw_path", None)
+    if isinstance(raw_preview_path, str) and raw_preview_path:
+        signed_url = _sign_preview_path_for_caller(hass, raw_preview_path, connection)
+        if isinstance(meta.get("preview"), dict):
+            meta["preview"]["preview_url"] = signed_url
+        meta["preview_url"] = signed_url
 
     connection.send_result(msg["id"], {"state": state, "meta": meta})

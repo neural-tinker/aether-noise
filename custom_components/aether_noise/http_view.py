@@ -20,21 +20,31 @@ from .const import (
     DOMAIN,
     HTTP_CHUNK_SECONDS,
     HTTP_INITIAL_BURST_SECONDS,
+    PREVIEW_URL_PATTERN,
     SAMPLE_RATE,
     STREAM_URL_PATTERN,
 )
 
 if TYPE_CHECKING:
     from .broadcast import SharedBroadcastManager
+    from .storage import AetherNoiseStationCoordinator
 
 UNKNOWN_WAV_LENGTH = 0xFFFFFFFF
 _RANGE_HEADER_RE = re.compile(r"^\s*bytes\s*=\s*(\d+)\s*-\s*(\d*)\s*$", re.IGNORECASE)
+_PREVIEW_ID_RE = re.compile(r"^[0-9a-f]{24,64}$")
 
 _STREAM_HEADERS: dict[str, str] = {
     hdrs.CONTENT_TYPE: "audio/wav",
     hdrs.CACHE_CONTROL: "no-store, no-cache, must-revalidate, max-age=0",
     hdrs.PRAGMA: "no-cache",
     hdrs.ACCEPT_RANGES: "none",
+    "X-Content-Type-Options": "nosniff",
+}
+
+_PREVIEW_HEADERS: dict[str, str] = {
+    hdrs.CONTENT_TYPE: "audio/wav",
+    hdrs.CACHE_CONTROL: "private, max-age=60",
+    hdrs.ACCEPT_RANGES: "bytes",
     "X-Content-Type-Options": "nosniff",
 }
 
@@ -258,3 +268,104 @@ class AetherNoiseStreamView(HomeAssistantView):
                 )
 
         return response
+
+
+def _parse_byte_range(raw_range: str | None, total_bytes: int) -> tuple[int, int] | None:
+    """Parse an HTTP `Range: bytes=start-end` header against `total_bytes`."""
+    if not raw_range or total_bytes <= 0:
+        return None
+    match = _RANGE_HEADER_RE.match(raw_range)
+    if match is None:
+        return None
+    try:
+        start = int(match.group(1))
+        end = int(match.group(2)) if match.group(2) else total_bytes - 1
+    except ValueError:
+        return None
+    end = min(end, total_bytes - 1)
+    if start < 0 or start >= total_bytes or start > end:
+        return (-1, -1)
+    return (start, end)
+
+
+class AetherNoisePreviewView(HomeAssistantView):
+    """Serve short-lived finite 3-layer preview WAV clips with HTTP 206 byte-range support.
+
+    Designed for desktop browsers and iOS/Android Home Assistant Companion App WebViews
+    using `requires_auth = True` + per-caller `async_sign_path` (`?authSig=...`).
+    """
+
+    url = PREVIEW_URL_PATTERN
+    name = "api:aether_noise:preview"
+    requires_auth = True
+
+    def _resolve_preview_bytes(
+        self, request: web.Request, preview_id: str
+    ) -> bytes | None:
+        if not preview_id or not _PREVIEW_ID_RE.match(preview_id):
+            return None
+        hass: HomeAssistant = request.app[KEY_HASS]
+        domain_data = hass.data.get(DOMAIN)
+        if not isinstance(domain_data, dict):
+            return None
+        coordinator: AetherNoiseStationCoordinator | None = domain_data.get(
+            "coordinator"
+        )
+        if coordinator is None:
+            return None
+        return coordinator.get_preview_wav(preview_id)
+
+    async def head(self, request: web.Request, preview_id: str) -> web.Response:
+        """Answer WebView/CoreAudio HEAD preflight probes with exact WAV Content-Length."""
+        wav_bytes = self._resolve_preview_bytes(request, preview_id)
+        if wav_bytes is None:
+            return web.Response(status=404, text="Preview clip expired or not found")
+        headers = {
+            **_PREVIEW_HEADERS,
+            hdrs.CONTENT_LENGTH: str(len(wav_bytes)),
+        }
+        return web.Response(status=200, headers=headers)
+
+    async def get(self, request: web.Request, preview_id: str) -> web.Response:
+        """Serve full 200 OK or 206 Partial Content WAV bytes for browser/Companion App playback."""
+        wav_bytes = self._resolve_preview_bytes(request, preview_id)
+        if wav_bytes is None:
+            return web.Response(status=404, text="Preview clip expired or not found")
+
+        total = len(wav_bytes)
+        raw_range = (
+            request.headers.get(hdrs.RANGE)
+            if hasattr(request, "headers") and request.headers is not None
+            else None
+        )
+        byte_range = _parse_byte_range(raw_range, total)
+        if byte_range is not None:
+            start, end = byte_range
+            if start < 0:
+                return web.Response(
+                    status=416,
+                    headers={
+                        **_PREVIEW_HEADERS,
+                        hdrs.CONTENT_RANGE: f"bytes */{total}",
+                    },
+                    text="Requested byte range is not satisfiable",
+                )
+            chunk = wav_bytes[start : end + 1]
+            return web.Response(
+                status=206,
+                body=chunk,
+                headers={
+                    **_PREVIEW_HEADERS,
+                    hdrs.CONTENT_RANGE: f"bytes {start}-{end}/{total}",
+                    hdrs.CONTENT_LENGTH: str(len(chunk)),
+                },
+            )
+
+        return web.Response(
+            status=200,
+            body=wav_bytes,
+            headers={
+                **_PREVIEW_HEADERS,
+                hdrs.CONTENT_LENGTH: str(total),
+            },
+        )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass
 
 from homeassistant.components.number import (
@@ -12,12 +13,12 @@ from homeassistant.components.number import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE, UnitOfTime
 from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
     CONF_DEFAULT_FADE_OUT_MINUTES,
-    CONF_DEFAULT_SLEEP_VOLUME,
     CONF_FREQUENCY_LEVEL,
     CONF_NATURE_MIX,
     CONF_TELEMETRY_DRIFT,
@@ -26,13 +27,11 @@ from .const import (
     MAX_FADE_OUT_MINUTES,
     MAX_FREQUENCY_LEVEL,
     MAX_NATURE_MIX,
-    MAX_SLEEP_VOLUME,
     MAX_TELEMETRY_DRIFT,
     MAX_WARMTH,
     MIN_FADE_OUT_MINUTES,
     MIN_FREQUENCY_LEVEL,
     MIN_NATURE_MIX,
-    MIN_SLEEP_VOLUME,
     MIN_TELEMETRY_DRIFT,
     MIN_WARMTH,
     STATION_TITLE,
@@ -99,17 +98,6 @@ NUMBER_DESCRIPTIONS: tuple[AetherNoiseNumberDescription, ...] = (
         param_key=CONF_TELEMETRY_DRIFT,
     ),
     AetherNoiseNumberDescription(
-        key="default_sleep_volume",
-        translation_key="default_sleep_volume",
-        name="Default sleep volume",
-        icon="mdi:volume-medium",
-        native_min_value=MIN_SLEEP_VOLUME,
-        native_max_value=MAX_SLEEP_VOLUME,
-        native_step=0.01,
-        mode=NumberMode.SLIDER,
-        param_key=CONF_DEFAULT_SLEEP_VOLUME,
-    ),
-    AetherNoiseNumberDescription(
         key="default_fade_out_minutes",
         translation_key="default_fade_out_minutes",
         name="Default fade out minutes",
@@ -131,6 +119,14 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     """Set up Aether Noise Number entities from a ConfigEntry."""
+    with suppress(Exception):
+        ent_reg = er.async_get(hass)
+        legacy_ent_id = ent_reg.async_get_entity_id(
+            "number", DOMAIN, f"{entry.entry_id}_default_sleep_volume"
+        )
+        if legacy_ent_id:
+            ent_reg.async_remove(legacy_ent_id)
+
     coordinator: AetherNoiseStationCoordinator = hass.data[DOMAIN]["coordinator"]
     async_add_entities(
         [

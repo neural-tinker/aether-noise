@@ -17,7 +17,6 @@ import voluptuous as vol
 from .const import (
     CONF_ACTIVITY_ENTITIES,
     CONF_DEFAULT_FADE_OUT_MINUTES,
-    CONF_DEFAULT_SLEEP_VOLUME,
     CONF_FADE_IN_SECONDS,
     CONF_INDOOR_TEMP_ENTITY,
     CONF_INTERNAL_URL_OVERRIDE,
@@ -29,19 +28,16 @@ from .const import (
     DEFAULT_FADE_IN_SECONDS,
     DEFAULT_FADE_OUT_MINUTES,
     DEFAULT_MAX_SUBSCRIBERS,
-    DEFAULT_SLEEP_VOLUME,
     DEFAULT_WATCHDOG_MAX_RETRIES,
     DEFAULT_WATCHDOG_MODE,
     DOMAIN,
     MAX_FADE_IN_SECONDS,
     MAX_FADE_OUT_MINUTES,
     MAX_MAX_SUBSCRIBERS,
-    MAX_SLEEP_VOLUME,
     MAX_WATCHDOG_RETRIES,
     MIN_FADE_IN_SECONDS,
     MIN_FADE_OUT_MINUTES,
     MIN_MAX_SUBSCRIBERS,
-    MIN_SLEEP_VOLUME,
     MIN_WATCHDOG_RETRIES,
     STATION_TITLE,
     WATCHDOG_MODE_OPTIONS,
@@ -96,19 +92,6 @@ def _build_user_schema(defaults: dict[str, Any] | None = None) -> vol.Schema:
             selector.TextSelectorConfig(type=selector.TextSelectorType.URL)
         ),
         vol.Optional(
-            CONF_DEFAULT_SLEEP_VOLUME,
-            default=float(
-                cur.get(CONF_DEFAULT_SLEEP_VOLUME, DEFAULT_SLEEP_VOLUME)
-            ),
-        ): selector.NumberSelector(
-            selector.NumberSelectorConfig(
-                min=MIN_SLEEP_VOLUME,
-                max=MAX_SLEEP_VOLUME,
-                step=0.01,
-                mode=selector.NumberSelectorMode.SLIDER,
-            )
-        ),
-        vol.Optional(
             CONF_WATCHDOG_MODE,
             default=str(cur.get(CONF_WATCHDOG_MODE, DEFAULT_WATCHDOG_MODE)),
         ): selector.SelectSelector(
@@ -155,19 +138,6 @@ def _build_options_schema(current: dict[str, Any]) -> vol.Schema:
             },
         ): selector.TextSelector(
             selector.TextSelectorConfig(type=selector.TextSelectorType.URL)
-        ),
-        vol.Optional(
-            CONF_DEFAULT_SLEEP_VOLUME,
-            default=float(
-                current.get(CONF_DEFAULT_SLEEP_VOLUME, DEFAULT_SLEEP_VOLUME)
-            ),
-        ): selector.NumberSelector(
-            selector.NumberSelectorConfig(
-                min=MIN_SLEEP_VOLUME,
-                max=MAX_SLEEP_VOLUME,
-                step=0.01,
-                mode=selector.NumberSelectorMode.SLIDER,
-            )
         ),
         vol.Optional(
             CONF_FADE_IN_SECONDS,
@@ -283,11 +253,6 @@ class AetherNoiseConfigFlow(ConfigFlow, domain=DOMAIN):
                         user_input.get(CONF_ACTIVITY_ENTITIES)
                     ),
                     CONF_INTERNAL_URL_OVERRIDE: cleaned_override,
-                    CONF_DEFAULT_SLEEP_VOLUME: float(
-                        user_input.get(
-                            CONF_DEFAULT_SLEEP_VOLUME, DEFAULT_SLEEP_VOLUME
-                        )
-                    ),
                     CONF_WATCHDOG_MODE: str(
                         user_input.get(CONF_WATCHDOG_MODE, DEFAULT_WATCHDOG_MODE)
                     ),
@@ -345,11 +310,6 @@ class AetherNoiseOptionsFlow(OptionsFlow):
                         user_input.get(CONF_ACTIVITY_ENTITIES)
                     ),
                     CONF_INTERNAL_URL_OVERRIDE: cleaned_override,
-                    CONF_DEFAULT_SLEEP_VOLUME: float(
-                        user_input.get(
-                            CONF_DEFAULT_SLEEP_VOLUME, DEFAULT_SLEEP_VOLUME
-                        )
-                    ),
                     CONF_FADE_IN_SECONDS: int(
                         user_input.get(CONF_FADE_IN_SECONDS, DEFAULT_FADE_IN_SECONDS)
                     ),

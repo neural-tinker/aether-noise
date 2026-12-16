@@ -4,6 +4,17 @@ All notable changes to **Aether Noise** (`aether-noise` / `custom_components/aet
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.2] - 2026-12-16
+
+### Added
+- **Browser & Companion App Live Soundscape Audio Preview (`engine.py`, `http_view.py`, `websocket_api.py`, `aether-noise.js`):** Added authenticated `GET /api/aether_noise/preview/{preview_id}.wav` (`200` / `206 Partial Content` byte-range, per-caller signed `?authSig=...`, 12-second seamless loop-crossfaded PCM clip) and the top-left sub-waveform **Preview** toggle (`mdi:headphones` / `mdi:stop`) with live slider auditioning and inline seed/warmth/alpha readout.
+- **One-Time Ephemeral Random Soundscape (`aether_noise.random`, `storage.py`, `aether-noise.js`):** Added the `aether_noise.random` action and card **One-Time Random Stream** button (`mdi:shuffle-variant`) that randomizes all 3 acoustic layers for the active streaming session without overwriting saved defaults and reverts automatically when playback stops.
+- **Interactive Watchdog Info Pill (`aether-noise.js`):** Added an inline Watchdog mode pill (`Strict` / `Aggressive`) with hover tooltip and click/tap explanation popover describing voice-stop vs. aggressive recovery behavior.
+
+### Changed
+- **User-Controlled Speaker Volume (`const.py`, `number.py`, `config_flow.py`, `watchdog.py`, `storage.py`):** Removed forced pre-flight `default_sleep_volume` / `sleep_volume` volume clamping so user and automation volume settings remain untouched while `aether_noise` handles smooth PCM cosine fade-in/fade-out and silent-chime Cast reconnect restoration.
+- **Top-of-Drawer Admin Lock (`const.py`, `storage.py`, `aether-noise.js`):** Added `admin_lock: true` default at the top of `<aether-noise-editor>` (visible strictly to Home Assistant Administrators), hiding the Settings Gear for non-admins when locked.
+
 ## [1.0.1] - 2026-12-15
 
 ### Fixed

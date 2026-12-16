@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import Final
 
 DOMAIN: Final = "aether_noise"
-VERSION: Final = "1.0.1"
+VERSION: Final = "1.0.2"
 CARD_SLUG: Final = "aether-noise"
 STATION_TITLE: Final = "Aether Noise"
 
@@ -19,6 +19,11 @@ FRONTEND_SCRIPT_URL: Final = f"{STATIC_URL_BASE}/{CARD_SLUG}.js?v={VERSION}"
 
 STREAM_URL_PATTERN: Final = "/api/aether_noise/stream/{subscriber_id}/{token}.wav"
 STREAM_SIGN_EXPIRATION_SECONDS: Final = 86400
+
+PREVIEW_URL_PATTERN: Final = "/api/aether_noise/preview/{preview_id}.wav"
+PREVIEW_DURATION_SECONDS: Final = 12.0
+PREVIEW_SIGN_EXPIRATION_SECONDS: Final = 120
+MAX_PREVIEW_CACHE_ENTRIES: Final = 3
 
 # Audio DSP & Broadcast Ring-Buffer Constants (22.05 kHz 16-bit mono PCM)
 SAMPLE_RATE: Final = 22050
@@ -55,9 +60,6 @@ MAX_FREQUENCY_LEVEL: Final = 25.0
 
 MIN_TELEMETRY_DRIFT: Final = 0.0
 MAX_TELEMETRY_DRIFT: Final = 100.0
-
-MIN_SLEEP_VOLUME: Final = 0.05
-MAX_SLEEP_VOLUME: Final = 0.60
 
 MIN_FADE_IN_SECONDS: Final = 2
 MAX_FADE_IN_SECONDS: Final = 15
@@ -155,7 +157,6 @@ CONF_NATURE_MIX: Final = "nature_mix"
 CONF_SLEEP_FREQUENCY: Final = "sleep_frequency"
 CONF_FREQUENCY_LEVEL: Final = "frequency_level"
 CONF_TELEMETRY_DRIFT: Final = "telemetry_drift"
-CONF_DEFAULT_SLEEP_VOLUME: Final = "default_sleep_volume"
 CONF_FADE_IN_SECONDS: Final = "fade_in_seconds"
 CONF_DEFAULT_FADE_OUT_MINUTES: Final = "default_fade_out_minutes"
 CONF_WATCHDOG_MODE: Final = "watchdog_mode"
@@ -164,10 +165,10 @@ CONF_MAX_SUBSCRIBERS: Final = "max_subscribers"
 
 # Service Names & Attributes
 SERVICE_START: Final = "start"
+SERVICE_RANDOM: Final = "random"
 SERVICE_STOP: Final = "stop"
 SERVICE_PREVIEW_SOUNDSCAPE: Final = "preview_soundscape"
 
-ATTR_SLEEP_VOLUME: Final = "sleep_volume"
 ATTR_DURATION_MINUTES: Final = "duration_minutes"
 ATTR_FADE_IN_SECONDS: Final = "fade_in_seconds"
 ATTR_FADE_OUT_SECONDS: Final = "fade_out_seconds"
@@ -182,7 +183,6 @@ DEFAULT_NATURE_MIX: Final = 35.0
 DEFAULT_SLEEP_FREQUENCY: Final = "off"
 DEFAULT_FREQUENCY_LEVEL: Final = 15.0
 DEFAULT_TELEMETRY_DRIFT: Final = 40.0
-DEFAULT_SLEEP_VOLUME: Final = 0.25
 DEFAULT_FADE_IN_SECONDS: Final = 5
 DEFAULT_FADE_OUT_MINUTES: Final = 15
 DEFAULT_STOP_FADE_SECONDS: Final = 5.0
@@ -198,7 +198,6 @@ DEFAULT_STATION_SETTINGS: Final[dict[str, object]] = {
     "sleep_frequency": DEFAULT_SLEEP_FREQUENCY,
     "frequency_level": DEFAULT_FREQUENCY_LEVEL,
     "telemetry_drift": DEFAULT_TELEMETRY_DRIFT,
-    "default_sleep_volume": DEFAULT_SLEEP_VOLUME,
     "fade_in_seconds": DEFAULT_FADE_IN_SECONDS,
     "default_fade_out_minutes": DEFAULT_FADE_OUT_MINUTES,
     "watchdog_mode": DEFAULT_WATCHDOG_MODE,
@@ -207,17 +206,20 @@ DEFAULT_STATION_SETTINGS: Final[dict[str, object]] = {
 }
 
 DEFAULT_GLOBAL_SETTINGS: Final[dict[str, object]] = {
+    "admin_lock": True,
     "admin_control_only": False,
 }
 
 DEFAULT_STATE: Final[dict[str, object]] = {
     "revision": 1,
     "global_settings": {
+        "admin_lock": True,
         "admin_control_only": False,
     },
     "station": {
         "status": "dormant",
         "is_broadcasting": False,
+        "random_override_active": False,
         "base_type": DEFAULT_BASE_TYPE,
         "warmth": DEFAULT_WARMTH,
         "nature_layer": DEFAULT_NATURE_LAYER,
@@ -225,7 +227,6 @@ DEFAULT_STATE: Final[dict[str, object]] = {
         "sleep_frequency": DEFAULT_SLEEP_FREQUENCY,
         "frequency_level": DEFAULT_FREQUENCY_LEVEL,
         "telemetry_drift": DEFAULT_TELEMETRY_DRIFT,
-        "default_sleep_volume": DEFAULT_SLEEP_VOLUME,
         "fade_in_seconds": DEFAULT_FADE_IN_SECONDS,
         "default_fade_out_minutes": DEFAULT_FADE_OUT_MINUTES,
         "watchdog_mode": DEFAULT_WATCHDOG_MODE,
@@ -250,7 +251,7 @@ DEFAULT_STATE: Final[dict[str, object]] = {
 # Literal UI Service Schemas for `async_set_service_schema` (auto-extracted into services.yaml on `/ha publish`)
 START_UI_DESCRIPTION: Final[dict[str, object]] = {
     "name": "Start sleep soundscape",
-    "description": "Wake the shared Aether Noise DSP station (if dormant), clamp target speaker volumes to a safe sleep ceiling, and start local LAN LIVE WAV streaming.",
+    "description": "Wake the shared Aether Noise DSP station (if dormant) and start local LAN LIVE WAV streaming with smooth PCM fade-in.",
     "target": {
         "entity": [
             {
@@ -259,20 +260,6 @@ START_UI_DESCRIPTION: Final[dict[str, object]] = {
         ]
     },
     "fields": {
-        "sleep_volume": {
-            "name": "Sleep volume ceiling",
-            "description": "Maximum speaker volume level (0.05 to 0.60) clamped before playback starts.",
-            "required": False,
-            "example": 0.25,
-            "selector": {
-                "number": {
-                    "min": 0.05,
-                    "max": 0.60,
-                    "step": 0.01,
-                    "mode": "slider",
-                }
-            },
-        },
         "duration_minutes": {
             "name": "Sleep timer duration",
             "description": "Minutes until automatic fade-out begins (0 for all-night playback until stopped, or 15 to 720 minutes).",
@@ -291,7 +278,63 @@ START_UI_DESCRIPTION: Final[dict[str, object]] = {
         },
         "fade_in_seconds": {
             "name": "Fade-in duration",
-            "description": "Cosine S-curve fade-in duration in seconds (2 to 15).",
+            "description": "Cosine S-curve PCM fade-in duration in seconds (2 to 15).",
+            "required": False,
+            "example": 5,
+            "selector": {
+                "number": {
+                    "min": 2,
+                    "max": 15,
+                    "step": 1,
+                    "unit_of_measurement": "s",
+                    "mode": "slider",
+                }
+            },
+        },
+        "watchdog_mode": {
+            "name": "Watchdog mode",
+            "description": "Strict (voice-stop friendly) or Aggressive (always recover until stopped from Home Assistant).",
+            "required": False,
+            "example": "strict",
+            "selector": {
+                "select": {
+                    "options": ["strict", "aggressive"],
+                }
+            },
+        },
+    },
+}
+
+RANDOM_UI_DESCRIPTION: Final[dict[str, object]] = {
+    "name": "Start one-time random soundscape",
+    "description": "Randomize all 3-layer soundscape parameters for this streaming session without overwriting saved defaults, reverting automatically once playback stops.",
+    "target": {
+        "entity": [
+            {
+                "domain": ["media_player"],
+            }
+        ]
+    },
+    "fields": {
+        "duration_minutes": {
+            "name": "Sleep timer duration",
+            "description": "Minutes until automatic fade-out begins (0 for all-night playback until stopped, or 15 to 720 minutes).",
+            "required": False,
+            "default": 0,
+            "example": 60,
+            "selector": {
+                "number": {
+                    "min": 0,
+                    "max": 720,
+                    "step": 5,
+                    "unit_of_measurement": "min",
+                    "mode": "box",
+                }
+            },
+        },
+        "fade_in_seconds": {
+            "name": "Fade-in duration",
+            "description": "Cosine S-curve PCM fade-in duration in seconds (2 to 15).",
             "required": False,
             "example": 5,
             "selector": {

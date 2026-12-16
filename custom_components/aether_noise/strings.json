@@ -3,14 +3,13 @@
     "step": {
       "user": {
         "title": "Set up Aether Noise Station",
-        "description": "Configure optional household telemetry sensors and sleep-safe audio streaming guardrails for your local Aether Noise procedural soundscape station.",
+        "description": "Configure optional household telemetry sensors and local LAN audio streaming guardrails for your Aether Noise procedural soundscape station.",
         "data": {
           "weather_entity": "Weather entity (optional)",
           "outdoor_temp_entity": "Outdoor temperature sensor (optional)",
           "indoor_temp_entity": "Bedroom indoor temperature sensor (optional)",
           "activity_entities": "Household activity binary sensors (optional)",
           "internal_url_override": "Local LAN base URL override (optional)",
-          "default_sleep_volume": "Default sleep volume ceiling",
           "watchdog_mode": "Speaker watchdog recovery mode"
         }
       }
@@ -34,7 +33,6 @@
           "indoor_temp_entity": "Bedroom indoor temperature sensor (optional)",
           "activity_entities": "Household activity binary sensors (optional)",
           "internal_url_override": "Local LAN base URL override (optional)",
-          "default_sleep_volume": "Default sleep volume ceiling",
           "fade_in_seconds": "Join and reconnect fade-in duration",
           "default_fade_out_minutes": "Sleep timer fade-out duration",
           "watchdog_mode": "Speaker watchdog recovery mode",
@@ -106,9 +104,6 @@
       "telemetry_drift": {
         "name": "Telemetry drift"
       },
-      "default_sleep_volume": {
-        "name": "Default sleep volume"
-      },
       "default_fade_out_minutes": {
         "name": "Default fade out minutes"
       }
@@ -140,19 +135,33 @@
   "services": {
     "start": {
       "name": "Start sleep soundscape",
-      "description": "Wake the shared Aether Noise DSP station, clamp target speaker volumes, and start local LAN LIVE WAV streaming.",
+      "description": "Wake the shared Aether Noise DSP station and start local LAN LIVE WAV streaming with smooth PCM fade-in.",
       "fields": {
-        "sleep_volume": {
-          "name": "Sleep volume ceiling",
-          "description": "Maximum speaker volume level (0.05 to 0.60) clamped before playback starts."
-        },
         "duration_minutes": {
           "name": "Sleep timer duration",
           "description": "Minutes until automatic fade-out begins (0 for all-night playback, or 15 to 720 minutes)."
         },
         "fade_in_seconds": {
           "name": "Fade-in duration",
-          "description": "Cosine S-curve fade-in duration in seconds (2 to 15)."
+          "description": "Cosine S-curve PCM fade-in duration in seconds (2 to 15)."
+        },
+        "watchdog_mode": {
+          "name": "Watchdog mode",
+          "description": "Strict (voice-stop friendly) or Aggressive (always recover until stopped)."
+        }
+      }
+    },
+    "random": {
+      "name": "Start one-time random soundscape",
+      "description": "Randomize all 3-layer soundscape parameters for this streaming session without overwriting saved defaults, reverting automatically once playback stops.",
+      "fields": {
+        "duration_minutes": {
+          "name": "Sleep timer duration",
+          "description": "Minutes until automatic fade-out begins (0 for all-night playback, or 15 to 720 minutes)."
+        },
+        "fade_in_seconds": {
+          "name": "Fade-in duration",
+          "description": "Cosine S-curve PCM fade-in duration in seconds (2 to 15)."
         },
         "watchdog_mode": {
           "name": "Watchdog mode",
