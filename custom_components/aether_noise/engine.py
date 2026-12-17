@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
 import math
 import struct
@@ -38,6 +39,8 @@ from .const import (
 )
 
 TWO_PI = 2.0 * math.pi
+DYNAMIC_STFT_WINDOW = 512
+DYNAMIC_STFT_HOP = 256  # ~11.6 ms hop resolution at 22,050 Hz
 
 
 def clamp_float(value: float, low: float, high: float) -> float:
@@ -86,9 +89,9 @@ class SoundscapeParams:
     sleep_frequency: str = DEFAULT_SLEEP_FREQUENCY
     frequency_level: float = DEFAULT_FREQUENCY_LEVEL
     fan_fundamental_hz: float = 62.0
-    ocean_cycle_seconds: float = 11.5
+    ocean_cycle_seconds: float = 9.5
     carrier_hz: float = 124.0
-    thunder_rate_per_min: float = 1.8
+    thunder_rate_per_min: float = 2.6
 
     def __post_init__(self) -> None:
         """Enforce hard safety bounds (including the 25% monaural frequency ceiling)."""
@@ -215,6 +218,238 @@ class _ColaColoredNoiseStream:
         return np.concatenate(chunks)
 
 
+class _DynamicSpectralShaper:
+    """Vectorized batched 50% COLA time-varying STFT shaper (~11.6 ms hop resolution).
+
+    Enables sweeping resonant wind formants, breaking surf foam sweeps, and rolling
+    thunder echoes with zero per-sample Python loops and zero chunk-boundary clicks.
+    """
+
+    def __init__(
+        self,
+        rng: np.random.Generator,
+        *,
+        win_samples: int = DYNAMIC_STFT_WINDOW,
+    ) -> None:
+        self._rng = rng
+        self._win_len = int(win_samples)
+        self._hop_len = self._win_len // 2
+        self._win = np.sin(
+            np.pi * (np.arange(self._win_len, dtype=np.float64) + 0.5) / self._win_len
+        )
+        self._freqs = np.fft.rfftfreq(self._win_len, d=1.0 / SAMPLE_RATE)
+        self._prev_white = self._rng.standard_normal(self._hop_len)
+        self._ola_tail = np.zeros(self._hop_len, dtype=np.float64)
+        self._fifo = np.empty(0, dtype=np.float32)
+        self._primed = False
+
+    @property
+    def hop_len(self) -> int:
+        """Return hop length in samples."""
+        return self._hop_len
+
+    @property
+    def freqs(self) -> np.ndarray:
+        """Return rfft bin center frequencies in Hz."""
+        return self._freqs
+
+    def _produce_hops(
+        self,
+        n_hops: int,
+        response_fn: Callable[[int, np.ndarray], np.ndarray],
+    ) -> np.ndarray:
+        if n_hops <= 0:
+            return np.empty(0, dtype=np.float32)
+
+        white_hops = self._rng.standard_normal((n_hops, self._hop_len))
+        if n_hops == 1:
+            prev_col = self._prev_white[None, :]
+        else:
+            prev_col = np.vstack((self._prev_white[None, :], white_hops[:-1]))
+        frames_in = np.concatenate((prev_col, white_hops), axis=1)
+        self._prev_white = white_hops[-1].copy()
+
+        transfer = response_fn(n_hops, self._freqs)
+        spectrum = np.fft.rfft(frames_in * self._win[None, :], axis=1)
+        filtered = (
+            np.fft.irfft(spectrum * transfer, n=self._win_len, axis=1)
+            * self._win[None, :]
+        )
+
+        heads = filtered[:, : self._hop_len]
+        tails = filtered[:, self._hop_len :]
+        if n_hops == 1:
+            prev_tails = self._ola_tail[None, :]
+        else:
+            prev_tails = np.vstack((self._ola_tail[None, :], tails[:-1]))
+        out = (prev_tails + heads).reshape(-1)
+        self._ola_tail = tails[-1].copy()
+        return out.astype(np.float32)
+
+    def render(
+        self,
+        num_samples: int,
+        response_fn: Callable[[int, np.ndarray], np.ndarray],
+    ) -> np.ndarray:
+        """Render `num_samples` using a hop-batched `(n_hops, n_bins)` magnitude builder."""
+        if num_samples <= 0:
+            return np.zeros(0, dtype=np.float32)
+
+        if not self._primed:
+            self._primed = True
+            _ = self._produce_hops(1, response_fn)
+
+        chunks: list[np.ndarray] = []
+        needed = num_samples
+        if self._fifo.size > 0:
+            take = min(needed, self._fifo.size)
+            chunks.append(self._fifo[:take])
+            self._fifo = self._fifo[take:]
+            needed -= take
+
+        if needed > 0:
+            n_hops = (needed + self._hop_len - 1) // self._hop_len
+            produced = self._produce_hops(n_hops, response_fn)
+            chunks.append(produced[:needed])
+            if produced.size > needed:
+                self._fifo = produced[needed:]
+
+        if len(chunks) == 1:
+            return chunks[0].copy()
+        return np.concatenate(chunks)
+
+
+class _StatefulRainDropletStream:
+    """Stateful Poisson multi-scale water-droplet pitter-patter synthesizer.
+
+    Synthesizes three physical raindrop classes (soft leaf/pane patters, Minnaert
+    water-on-water bubble plinks, and fine eaves splatter) with smooth raised-cosine
+    attacks and a persistent overlap tail so zero droplets click or clip across
+    arbitrary chunk boundaries.
+    """
+
+    _MAX_DROP_SAMPLES = int(0.056 * SAMPLE_RATE)  # ~56 ms max ring-out
+
+    def __init__(self, rng: np.random.Generator) -> None:
+        self._rng = rng
+        self._tail = np.zeros(self._MAX_DROP_SAMPLES, dtype=np.float64)
+        self._shower_p1 = float(self._rng.uniform(0.0, TWO_PI))
+        self._shower_p2 = float(self._rng.uniform(0.0, TWO_PI))
+
+    def read(self, num_samples: int) -> tuple[np.ndarray, np.ndarray]:
+        """Return `(droplets, shower_intensity_curve)` of length `num_samples`."""
+        if num_samples <= 0:
+            empty = np.zeros(0, dtype=np.float32)
+            return empty, empty
+
+        dt = 1.0 / SAMPLE_RATE
+        idx = np.arange(num_samples, dtype=np.float64)
+        p1 = self._shower_p1 + (idx + 1.0) * (TWO_PI * 0.067 * dt)
+        p2 = self._shower_p2 + (idx + 1.0) * (TWO_PI * 0.113 * dt)
+        self._shower_p1 = float(p1[-1] % TWO_PI)
+        self._shower_p2 = float(p2[-1] % TWO_PI)
+
+        # Natural shower breathing (0.68 .. 1.32)
+        shower_env = 0.94 + 0.22 * np.sin(p1) + 0.14 * np.sin(p2)
+        mean_intensity = float(np.mean(shower_env))
+
+        buf_len = num_samples + self._MAX_DROP_SAMPLES
+        buf = np.zeros(buf_len, dtype=np.float64)
+        take_tail = min(buf_len, self._tail.size)
+        buf[:take_tail] = self._tail[:take_tail]
+
+        chunk_sec = num_samples / SAMPLE_RATE
+
+        # Class 1: Close & mid leaf / windowpane patters (480..1550 Hz damped tap + water burst)
+        n_patters = int(self._rng.poisson(max(0.1, 34.0 * mean_intensity * chunk_sec)))
+        if n_patters > 0:
+            starts = self._rng.integers(0, num_samples, size=n_patters)
+            freqs = self._rng.uniform(480.0, 1550.0, size=n_patters)
+            decays = self._rng.uniform(0.011, 0.026, size=n_patters)
+            # Distance power-law so occasional nearby drops stand out gently above softer mid-field patters
+            amps = (self._rng.uniform(0.18, 1.0, size=n_patters) ** 1.9) * 0.23
+            d_len = min(self._MAX_DROP_SAMPLES, int(0.046 * SAMPLE_RATE))
+            t = np.arange(d_len, dtype=np.float64) * dt
+            # Smooth 1.8 ms raised-cosine onset avoids harsh digital dirac clicks
+            att_n = max(6, int(0.0018 * SAMPLE_RATE))
+            attack = np.ones(d_len, dtype=np.float64)
+            attack[:att_n] = 0.5 - 0.5 * np.cos(
+                np.pi * np.arange(att_n, dtype=np.float64) / att_n
+            )
+            noise_bank = self._rng.standard_normal((n_patters, d_len))
+            for k in range(n_patters):
+                s = int(starts[k])
+                f0 = float(freqs[k])
+                tau = float(decays[k])
+                # Slight downward surface-impact pitch settle + brief water splash body
+                phase = TWO_PI * f0 * (t - 0.14 * tau * (1.0 - np.exp(-t / (0.4 * tau))))
+                env = attack * np.exp(-t / tau)
+                splash_env = attack * np.exp(-t / (0.35 * tau))
+                # Simple 2-tap difference shapes splash noise away from DC rumble
+                raw_n = noise_bank[k]
+                band_n = raw_n - 0.65 * np.concatenate(([0.0], raw_n[:-1]))
+                wave = (0.64 * np.sin(phase) * env + 0.36 * band_n * splash_env) * float(
+                    amps[k]
+                )
+                buf[s : s + d_len] += wave
+
+        # Class 2: Water-on-water Minnaert bubble pitter plinks (1350..3700 Hz subtle upward chirp)
+        n_plinks = int(self._rng.poisson(max(0.1, 38.0 * mean_intensity * chunk_sec)))
+        if n_plinks > 0:
+            starts = self._rng.integers(0, num_samples, size=n_plinks)
+            freqs = self._rng.uniform(1350.0, 3700.0, size=n_plinks)
+            decays = self._rng.uniform(0.0055, 0.015, size=n_plinks)
+            amps = (self._rng.uniform(0.16, 1.0, size=n_plinks) ** 2.05) * 0.185
+            d_len = min(self._MAX_DROP_SAMPLES, int(0.028 * SAMPLE_RATE))
+            t = np.arange(d_len, dtype=np.float64) * dt
+            att_n = max(4, int(0.0012 * SAMPLE_RATE))
+            attack = np.ones(d_len, dtype=np.float64)
+            attack[:att_n] = 0.5 - 0.5 * np.cos(
+                np.pi * np.arange(att_n, dtype=np.float64) / att_n
+            )
+            noise_bank = self._rng.standard_normal((n_plinks, d_len))
+            for k in range(n_plinks):
+                s = int(starts[k])
+                f0 = float(freqs[k])
+                tau = float(decays[k])
+                # Minnaert bubble acoustic signature: brief upward frequency glide (f0 -> 1.24 * f0)
+                chirp_phase = TWO_PI * f0 * (t + 0.24 * (t**2) / max(0.006, 2.5 * tau))
+                env = attack * np.exp(-t / tau)
+                raw_n = noise_bank[k]
+                hi_n = raw_n - 0.82 * np.concatenate(([0.0], raw_n[:-1]))
+                wave = (
+                    0.72 * np.sin(chirp_phase) + 0.28 * hi_n * np.exp(-t / (0.5 * tau))
+                ) * env * float(amps[k])
+                buf[s : s + d_len] += wave
+
+        # Class 3: Fine foliage / eaves micro-splatter (2600..5800 Hz crisp short water patters)
+        n_fine = int(self._rng.poisson(max(0.1, 44.0 * mean_intensity * chunk_sec)))
+        if n_fine > 0:
+            starts = self._rng.integers(0, num_samples, size=n_fine)
+            amps = (self._rng.uniform(0.2, 1.0, size=n_fine) ** 2.1) * 0.115
+            d_len = min(self._MAX_DROP_SAMPLES, int(0.012 * SAMPLE_RATE))
+            t = np.arange(d_len, dtype=np.float64) * dt
+            att_n = max(4, int(0.0009 * SAMPLE_RATE))
+            env_base = np.exp(-t / 0.0038)
+            env_base[:att_n] *= 0.5 - 0.5 * np.cos(
+                np.pi * np.arange(att_n, dtype=np.float64) / att_n
+            )
+            noise_bank = self._rng.standard_normal((n_fine, d_len))
+            for k in range(n_fine):
+                s = int(starts[k])
+                raw_n = noise_bank[k]
+                # High-shelf difference filter emphasizes crisp droplet patter (2.6..6 kHz)
+                crisp = raw_n - 0.88 * np.concatenate(([0.0], raw_n[:-1]))
+                buf[s : s + d_len] += crisp * env_base * float(amps[k])
+
+        out = (buf[:num_samples] * (0.85 + 0.15 * shower_env)).astype(np.float32)
+        next_tail = np.zeros(self._MAX_DROP_SAMPLES, dtype=np.float64)
+        rem = buf[num_samples : num_samples + self._MAX_DROP_SAMPLES]
+        next_tail[: rem.size] = rem
+        self._tail = next_tail
+        return out, shower_env.astype(np.float32)
+
+
 class MonauralOscillator:
     """Phase-continuous monaural sleep frequency synthesizer (strictly capped <= 25%)."""
 
@@ -310,6 +545,7 @@ class AetherNoiseEngine:
         params: SoundscapeParams,
         *,
         include_monaural: bool = True,
+        preview_thunder_at_seconds: float | None = None,
     ) -> None:
         self._params = SoundscapeParams(**params.to_dict())
         self._include_monaural = include_monaural
@@ -325,17 +561,25 @@ class AetherNoiseEngine:
             low_cut_hz=35.0,
             high_cut_hz=4600.0,
         )
-        self._nature_low_bed = _ColaColoredNoiseStream(
-            np.random.default_rng(int(self._rng.integers(1, 2**31 - 1))),
-            1.75,
-            low_cut_hz=24.0,
-            high_cut_hz=2800.0,
+
+        # Dedicated dynamic spectral shapers and stateful droplet engines for distinct Nature DSP
+        self._ocean_shaper = _DynamicSpectralShaper(
+            np.random.default_rng(int(self._rng.integers(1, 2**31 - 1)))
         )
-        self._nature_high_bed = _ColaColoredNoiseStream(
+        self._wind_shaper = _DynamicSpectralShaper(
+            np.random.default_rng(int(self._rng.integers(1, 2**31 - 1)))
+        )
+        self._rain_canopy = _ColaColoredNoiseStream(
             np.random.default_rng(int(self._rng.integers(1, 2**31 - 1))),
-            0.62,
-            low_cut_hz=140.0,
-            high_cut_hz=7800.0,
+            0.95,
+            low_cut_hz=320.0,
+            high_cut_hz=4800.0,
+        )
+        self._rain_droplets = _StatefulRainDropletStream(
+            np.random.default_rng(int(self._rng.integers(1, 2**31 - 1)))
+        )
+        self._thunder_shaper = _DynamicSpectralShaper(
+            np.random.default_rng(int(self._rng.integers(1, 2**31 - 1)))
         )
         self._thunder_rng = np.random.default_rng(
             int(self._rng.integers(1, 2**31 - 1))
@@ -349,14 +593,19 @@ class AetherNoiseEngine:
         self._ocean_p3 = float(self._rng.uniform(0.0, TWO_PI))
         self._wind_p1 = float(self._rng.uniform(0.0, TWO_PI))
         self._wind_p2 = float(self._rng.uniform(0.0, TWO_PI))
-        self._rain_drift_phase = float(self._rng.uniform(0.0, TWO_PI))
+        self._wind_p3 = float(self._rng.uniform(0.0, TWO_PI))
 
-        # Stateful low-pass & envelope states for distant rolling thunder (< 130 Hz, zero sharp cracks)
-        self._thunder_lp1 = 0.0
-        self._thunder_lp2 = 0.0
-        self._thunder_env_remaining = 0
-        self._thunder_env_total = 0
+        # Stateful multi-band rolling thunder envelope (audible on compact & full-range speakers)
+        self._thunder_cooldown_hops = (
+            max(0, int(round(preview_thunder_at_seconds * SAMPLE_RATE / DYNAMIC_STFT_HOP)))
+            if preview_thunder_at_seconds is not None
+            else 0
+        )
+        self._thunder_force_next = preview_thunder_at_seconds is not None
+        self._thunder_active_hop = 0
+        self._thunder_total_hops = 0
         self._thunder_peak_gain = 0.0
+        self._thunder_echo_freq = 2.1
 
         self._monaural = MonauralOscillator(self._params.carrier_hz)
 
@@ -408,51 +657,173 @@ class AetherNoiseEngine:
         fan = self._render_box_fan(num_samples)
         return ((colored + fan) * 0.7071).astype(np.float32)
 
-    def _render_distant_thunder(self, num_samples: int) -> np.ndarray:
-        """Render rare, heavily low-passed (< 130 Hz) slow rolling thunder rumble."""
-        out = np.zeros(num_samples, dtype=np.float32)
-        if self._thunder_env_remaining <= 0:
-            chunk_sec = num_samples / SAMPLE_RATE
-            prob = 1.0 - math.exp(
-                -(self._params.thunder_rate_per_min / 60.0) * chunk_sec
-            )
-            if float(self._thunder_rng.random()) < prob:
-                dur_sec = float(self._thunder_rng.uniform(4.5, 7.5))
-                self._thunder_env_total = max(1, int(dur_sec * SAMPLE_RATE))
-                self._thunder_env_remaining = self._thunder_env_total
-                self._thunder_peak_gain = float(self._thunder_rng.uniform(0.18, 0.30))
+    def _build_ocean_transfer(self, n_hops: int, freqs: np.ndarray) -> np.ndarray:
+        """Build asymmetric crashing ocean wave & receding foam wash spectral envelopes."""
+        hop_dt = DYNAMIC_STFT_HOP / SAMPLE_RATE
+        idx = np.arange(n_hops, dtype=np.float64)
 
-        if self._thunder_env_remaining <= 0:
-            return out
+        f1 = 1.0 / max(7.0, self._params.ocean_cycle_seconds)
+        f2 = f1 * 0.3819660113  # Golden-ratio set swell variation
+        f3 = f1 * 0.7071067812
 
-        active_len = min(num_samples, self._thunder_env_remaining)
-        start_pos = self._thunder_env_total - self._thunder_env_remaining
-        pos = (start_pos + np.arange(active_len, dtype=np.float64)) / max(
-            1, self._thunder_env_total
+        p2 = self._ocean_p2 + (idx + 1.0) * (TWO_PI * f2 * hop_dt)
+        p3 = self._ocean_p3 + (idx + 1.0) * (TWO_PI * f3 * hop_dt)
+        self._ocean_p2 = float(p2[-1] % TWO_PI)
+        self._ocean_p3 = float(p3[-1] % TWO_PI)
+
+        # Natural wave-to-wave speed & height variation so surf never sounds metronomic
+        rate_mod = 1.0 + 0.16 * np.sin(p3)
+        p1 = self._ocean_p1 + np.cumsum(TWO_PI * f1 * rate_mod * hop_dt)
+        self._ocean_p1 = float(p1[-1] % TWO_PI)
+        set_amp = 0.78 + 0.24 * (0.5 + 0.5 * np.sin(p2))
+
+        # Skewed wave phase produces a steep breaking crest followed by a long beach recession
+        skewed = p1 + 0.62 * np.sin(p1) + 0.18 * np.sin(2.0 * p1)
+        wave = 0.5 + 0.5 * np.sin(skewed)
+        # Derivative > 0 on the incoming/breaking front, < 0 during receding foam wash
+        rising = 0.5 + 0.5 * np.cos(p1)
+
+        crest_surge = (wave**2.7) * (0.55 + 0.45 * rising) * set_amp
+        wash_tail = (wave**1.35) * set_amp
+        deep_swell = (0.07 + 0.93 * (wave**1.75)) * set_amp
+
+        # Dynamic low-pass cutoff sweeps up to ~6.2 kHz on the crash and glides down to ~310 Hz as foam recedes
+        lp_cutoff = (290.0 + 3900.0 * crest_surge + 1650.0 * wash_tail)[:, None]
+        f_row = freqs[None, :]
+
+        hp = 1.0 - np.exp(-((f_row / 38.0) ** 2))
+        hp[:, 0] = 0.0
+
+        # Deep incoming ocean body (55..320 Hz)
+        low_body = (
+            deep_swell[:, None]
+            * np.exp(-(((f_row - 130.0) / 145.0) ** 2))
+            * 1.45
         )
-        # Smooth slow attack (first 32%) and long rolling decay (remaining 68%)
-        attack = np.clip(pos / 0.32, 0.0, 1.0)
-        attack_env = 0.5 - 0.5 * np.cos(np.pi * attack)
-        decay_env = np.exp(-2.8 * np.maximum(0.0, pos - 0.25))
-        swell = 0.78 + 0.22 * np.sin(TWO_PI * 2.3 * pos)
-        env = attack_env * decay_env * swell * self._thunder_peak_gain
+        # Mid surf roar & curling wave hollow resonance (240..950 Hz)
+        surf_roar = (
+            (0.05 + 0.95 * wash_tail)[:, None]
+            * np.exp(-((np.log2(np.maximum(f_row, 25.0) / 420.0) / 0.95) ** 2))
+            * 1.25
+        )
+        # Aerated breaking spray & fizzling receding shingle wash (sweeping LP cutoff)
+        spray_slope = (np.maximum(f_row, 60.0) / 380.0) ** -0.28
+        spray_lp = 1.0 / (1.0 + (f_row / lp_cutoff) ** 3.2)
+        foam_spray = (0.025 + 1.18 * crest_surge + 0.44 * wash_tail)[:, None] * spray_slope * spray_lp
 
-        raw = self._thunder_rng.standard_normal(active_len)
-        # Two-pole cascaded ~115 Hz low-pass filter so thunder is pure distant rumble
-        pole_a = 1.0 - math.exp(-TWO_PI * 115.0 / SAMPLE_RATE)
-        lp1 = self._thunder_lp1
-        lp2 = self._thunder_lp2
-        filtered = np.empty(active_len, dtype=np.float64)
-        for i in range(active_len):
-            lp1 += pole_a * (raw[i] - lp1)
-            lp2 += pole_a * (lp1 - lp2)
-            filtered[i] = lp2
-        self._thunder_lp1 = lp1
-        self._thunder_lp2 = lp2
+        return (low_body + surf_roar + foam_spray) * hp * 0.21
 
-        out[:active_len] = (filtered * env * 1.8).astype(np.float32)
-        self._thunder_env_remaining -= active_len
-        return out
+    def _build_wind_transfer(self, n_hops: int, freqs: np.ndarray) -> np.ndarray:
+        """Build sweeping dual-formant resonant wind gusts with calm breeze lulls."""
+        hop_dt = DYNAMIC_STFT_HOP / SAMPLE_RATE
+        idx = np.arange(n_hops, dtype=np.float64)
+
+        # Three incommensurate gust rhythms create realistic squalls & quiet valleys every ~4-9 s
+        w1 = self._wind_p1 + (idx + 1.0) * (TWO_PI * 0.089 * hop_dt)
+        w2 = self._wind_p2 + (idx + 1.0) * (TWO_PI * 0.149 * hop_dt)
+        w3 = self._wind_p3 + (idx + 1.0) * (TWO_PI * 0.241 * hop_dt)
+        self._wind_p1 = float(w1[-1] % TWO_PI)
+        self._wind_p2 = float(w2[-1] % TWO_PI)
+        self._wind_p3 = float(w3[-1] % TWO_PI)
+
+        raw_vel = (
+            0.46 * (0.5 + 0.5 * np.sin(w1))
+            + 0.34 * (0.5 + 0.5 * np.sin(w2))
+            + 0.20 * (0.5 + 0.5 * np.sin(w3))
+        )
+        # Sharpen gusts so calm breeze valleys drop low while gusts surge Expressively
+        vel = np.clip(raw_vel**1.65, 0.0, 1.0)
+
+        f_row = np.maximum(freqs[None, :], 20.0)
+        hp = 1.0 - np.exp(-((freqs[None, :] / 45.0) ** 2))
+        hp[:, 0] = 0.0
+
+        # 1. Primary sweeping wind howl formant (180 Hz calm breeze -> 940 Hz strong gust, sharpening Q)
+        f_howl = (180.0 + 760.0 * (vel**1.12))[:, None]
+        bw_oct_howl = (0.52 - 0.24 * vel)[:, None]
+        howl_peak = np.exp(-((np.log2(f_row / f_howl) / bw_oct_howl) ** 2))
+        howl_gain = (0.11 + 1.32 * (vel**1.18))[:, None]
+
+        # 2. Secondary eaves / tree-canopy airy whistle formant (540 Hz -> 2380 Hz on strong gusts)
+        f_whistle = (540.0 + 1840.0 * (vel**1.30))[:, None]
+        bw_oct_whistle = (0.46 - 0.16 * vel)[:, None]
+        whistle_peak = np.exp(-((np.log2(f_row / f_whistle) / bw_oct_whistle) ** 2))
+        whistle_gain = (0.02 + 0.82 * (vel**1.65))[:, None]
+
+        # 3. Warm low-frequency air-buffeting rush (65..240 Hz)
+        air_rush = (
+            (0.10 + 0.85 * (vel**1.1))[:, None]
+            * np.exp(-(((f_row - 115.0) / 115.0) ** 2))
+        )
+
+        return (howl_peak * howl_gain + whistle_peak * whistle_gain + air_rush) * hp * 0.28
+
+    def _build_thunder_transfer(self, n_hops: int, freqs: np.ndarray) -> np.ndarray:
+        """Build multi-stage distant rolling thunder (audible 130..360 Hz cloud roll + 50..130 Hz rumble)."""
+        hop_dt = DYNAMIC_STFT_HOP / SAMPLE_RATE
+        env = np.zeros(n_hops, dtype=np.float64)
+        pos_arr = np.zeros(n_hops, dtype=np.float64)
+
+        per_hop_prob = 1.0 - math.exp(
+            -(self._params.thunder_rate_per_min / 60.0) * hop_dt
+        )
+
+        for h in range(n_hops):
+            if self._thunder_active_hop >= self._thunder_total_hops:
+                self._thunder_total_hops = 0
+                if self._thunder_cooldown_hops > 0:
+                    self._thunder_cooldown_hops -= 1
+                elif self._thunder_force_next or float(self._thunder_rng.random()) < per_hop_prob:
+                    dur_sec = (
+                        5.6
+                        if self._thunder_force_next
+                        else float(self._thunder_rng.uniform(4.8, 7.8))
+                    )
+                    self._thunder_total_hops = max(8, int(round(dur_sec / hop_dt)))
+                    self._thunder_active_hop = 0
+                    self._thunder_peak_gain = (
+                        0.92
+                        if self._thunder_force_next
+                        else float(self._thunder_rng.uniform(0.72, 1.0))
+                    )
+                    self._thunder_echo_freq = float(self._thunder_rng.uniform(1.8, 2.7))
+                    if self._thunder_force_next:
+                        self._thunder_force_next = False
+                        # Keep preview tail clear so loop crossfade seam stays thunder-free
+                        self._thunder_cooldown_hops = int(round(8.0 / hop_dt))
+
+            if self._thunder_total_hops > 0 and self._thunder_active_hop < self._thunder_total_hops:
+                pos = self._thunder_active_hop / max(1, self._thunder_total_hops)
+                pos_arr[h] = pos
+                # Soft initial cloud roll (~18% attack) + secondary rolling echo swells + smooth decay to 0
+                attack = 0.5 - 0.5 * math.cos(math.pi * min(1.0, pos / 0.18))
+                tail_fade = (
+                    0.5 * (1.0 + math.cos(math.pi * ((pos - 0.78) / 0.22)))
+                    if pos > 0.78
+                    else 1.0
+                )
+                decay = math.exp(-2.15 * max(0.0, pos - 0.16))
+                echo_rolls = 0.64 + 0.36 * math.sin(TWO_PI * self._thunder_echo_freq * pos + 0.35)
+                env[h] = attack * decay * echo_rolls * tail_fade * self._thunder_peak_gain
+                self._thunder_active_hop += 1
+
+        if not np.any(env > 1e-6):
+            return np.zeros((n_hops, freqs.size), dtype=np.float64)
+
+        f_row = freqs[None, :]
+        hp = 1.0 - np.exp(-((f_row / 34.0) ** 2))
+        hp[:, 0] = 0.0
+
+        # Cloud-echo roll sweeps downward from ~340 Hz to ~105 Hz over the rumble so compact/phone speakers hear it clearly
+        roll_cutoff = (340.0 - 235.0 * np.clip(pos_arr, 0.0, 1.0))[:, None]
+        low_rumble = np.exp(-(((f_row - 82.0) / 62.0) ** 2)) * 1.55
+        cloud_echo = (1.0 / (1.0 + (f_row / roll_cutoff) ** 3.6)) * 1.15
+
+        return env[:, None] * (low_rumble + cloud_echo) * hp * 0.34
+
+    def _render_distant_thunder(self, num_samples: int) -> np.ndarray:
+        """Render multi-band rolling distant thunder."""
+        return self._thunder_shaper.render(num_samples, self._build_thunder_transfer)
 
     def _render_nature_layer(self, num_samples: int) -> np.ndarray:
         layer = self._params.nature_layer
@@ -460,55 +831,20 @@ class AetherNoiseEngine:
         if layer == NatureLayer.NONE.value or mix_pct <= 1e-4:
             return np.zeros(num_samples, dtype=np.float32)
 
-        dt = 1.0 / SAMPLE_RATE
-        idx = np.arange(num_samples, dtype=np.float64)
-
         if layer == NatureLayer.OCEAN.value:
-            # Three irrational-ratio wave LFOs ensure surf swells never loop identically
-            f1 = 1.0 / self._params.ocean_cycle_seconds
-            f2 = f1 * 0.6180339887
-            f3 = f1 * 1.4142135623
-
-            p1 = self._ocean_p1 + (idx + 1.0) * (TWO_PI * f1 * dt)
-            p2 = self._ocean_p2 + (idx + 1.0) * (TWO_PI * f2 * dt)
-            p3 = self._ocean_p3 + (idx + 1.0) * (TWO_PI * f3 * dt)
-            self._ocean_p1 = float(p1[-1] % TWO_PI)
-            self._ocean_p2 = float(p2[-1] % TWO_PI)
-            self._ocean_p3 = float(p3[-1] % TWO_PI)
-
-            swell = (
-                0.50 * (0.5 + 0.5 * np.sin(p1))
-                + 0.32 * (0.5 + 0.5 * np.sin(p2))
-                + 0.18 * (0.5 + 0.5 * np.sin(p3))
-            )
-            crest = swell**1.85
-            low_roar = self._nature_low_bed.read(num_samples) * (0.42 + 0.58 * swell)
-            foam_wash = self._nature_high_bed.read(num_samples) * (0.08 + 0.68 * crest)
-            return (low_roar * 0.72 + foam_wash * 0.52).astype(np.float32)
+            return self._ocean_shaper.render(num_samples, self._build_ocean_transfer)
 
         if layer in (NatureLayer.RAIN.value, NatureLayer.RAIN_THUNDER.value):
-            p_rain = self._rain_drift_phase + (idx + 1.0) * (TWO_PI * 0.055 * dt)
-            self._rain_drift_phase = float(p_rain[-1] % TWO_PI)
-            intensity = 0.84 + 0.16 * np.sin(p_rain)
-
-            wash = self._nature_high_bed.read(num_samples) * intensity
-            body = self._nature_low_bed.read(num_samples) * 0.45
-            rain = (wash * 0.78 + body * 0.42).astype(np.float32)
+            droplets, shower_env = self._rain_droplets.read(num_samples)
+            # Restrained soft rainfall canopy keeps pitter-patter raindrops crisp and foregrounded
+            canopy = self._rain_canopy.read(num_samples) * (0.24 * shower_env)
+            rain = (droplets * 0.92 + canopy).astype(np.float32)
             if layer == NatureLayer.RAIN_THUNDER.value:
                 rain = rain + self._render_distant_thunder(num_samples)
             return rain
 
         if layer == NatureLayer.WIND.value:
-            w1 = self._wind_p1 + (idx + 1.0) * (TWO_PI * 0.047 * dt)
-            w2 = self._wind_p2 + (idx + 1.0) * (TWO_PI * 0.079 * dt)
-            self._wind_p1 = float(w1[-1] % TWO_PI)
-            self._wind_p2 = float(w2[-1] % TWO_PI)
-
-            gust_low = 0.45 + 0.55 * (0.5 + 0.5 * np.sin(w1))
-            gust_mid = 0.25 + 0.75 * ((0.5 + 0.5 * np.sin(w2)) ** 1.6)
-            low_air = self._nature_low_bed.read(num_samples) * gust_low
-            mid_air = self._nature_high_bed.read(num_samples) * gust_mid * 0.48
-            return (low_air * 0.85 + mid_air * 0.55).astype(np.float32)
+            return self._wind_shaper.render(num_samples, self._build_wind_transfer)
 
         return np.zeros(num_samples, dtype=np.float32)
 
@@ -518,12 +854,21 @@ class AetherNoiseEngine:
             return np.zeros(0, dtype=np.float32)
 
         base = self._render_base_layer(num_samples)
-        nature = self._render_nature_layer(num_samples)
+        has_nature = self._params.nature_layer != NatureLayer.NONE.value
+        nature = (
+            self._render_nature_layer(num_samples)
+            if has_nature
+            else np.zeros(num_samples, dtype=np.float32)
+        )
 
-        nmix = clamp_float(self._params.nature_mix, MIN_NATURE_MIX, MAX_NATURE_MIX) / 100.0
-        # Equal-power crossfade between base masking bed and nature layer
-        base_gain = math.cos(nmix * math.pi * 0.42)
-        nature_gain = math.sin(nmix * math.pi * 0.48)
+        nmix = (
+            clamp_float(self._params.nature_mix, MIN_NATURE_MIX, MAX_NATURE_MIX) / 100.0
+            if has_nature
+            else 0.0
+        )
+        # True 0..100% equal-power crossfade: 0% = pure Masking Bed, 50% = balanced, 100% = pure Nature
+        base_gain = math.cos(nmix * math.pi * 0.5)
+        nature_gain = math.sin(nmix * math.pi * 0.5)
         combined = base * base_gain + nature * nature_gain
 
         if self._include_monaural:
@@ -601,7 +946,18 @@ def build_preview_wav_bytes(
     xfade_samples = min(loop_samples // 4, int(round(0.75 * SAMPLE_RATE)))
 
     preview_params = SoundscapeParams(**params.to_dict())
-    synth = AetherNoiseEngine(preview_params, include_monaural=True)
+    # Guarantee an audible mid-clip distant thunder roll when auditioning Rain + Thunder in Preview Mode
+    thunder_delay = (
+        1.6
+        if preview_params.nature_layer == NatureLayer.RAIN_THUNDER.value
+        and duration_seconds >= 8.0
+        else None
+    )
+    synth = AetherNoiseEngine(
+        preview_params,
+        include_monaural=True,
+        preview_thunder_at_seconds=thunder_delay,
+    )
 
     raw = synth.generate_chunk(loop_samples + xfade_samples)
     body = raw[:loop_samples].astype(np.float64, copy=True)

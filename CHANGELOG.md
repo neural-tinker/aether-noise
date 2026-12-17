@@ -4,6 +4,15 @@ All notable changes to **Aether Noise** (`aether-noise` / `custom_components/aet
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.3] - 2026-12-17
+
+### Added
+- **Distinct Procedural Nature Acoustics (`engine.py`):** Replaced generic noise blending with a batched `11.6 ms`-hop COLA STFT dynamic spectral shaper (`_DynamicSpectralShaper`) and stateful Poisson droplet synthesizer (`_StatefulRainDropletStream`) for unmistakably distinct organic layers — asymmetric crashing **Ocean** surf with downward-sweeping receding foam wash, tactile pitter-patter **Rain** droplets and Minnaert water plinks, **Rain + Thunder** with audible `50–340 Hz` rolling cloud echoes (including a guaranteed mid-clip thunder roll during 12-second browser previews), and dual-formant sweeping resonant **Wind** gusts across a true `0–100%` equal-power `nature_mix` crossfade.
+- **3-Color Multi-Layer Acoustic Horizon Visualizer (`aether-noise.js`):** Color-coded the 60fps `<canvas>` waveform and inline legend (**Cyan** `1·Bed`, **Emerald** `2·Nature`, **Violet-Magenta** `3·Freq`) to match each corresponding mixer section accent and slider.
+
+### Changed
+- **Gapless Live Preview Auditioning & Native `<ha-selector>` Stability (`aether-noise.js`):** Pre-fetches updated preview WAV clips into memory (`Blob` URLs) while audio keeps playing uninterrupted and restores playback offset on swap; added lazy `<ha-selector>` warmup, memoized entity selectors, domain-signature diffing, and touch/scroll interaction guards for `default_speaker` picking in the Home Assistant Companion App.
+
 ## [1.0.2] - 2026-12-16
 
 ### Added

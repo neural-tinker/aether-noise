@@ -1,6 +1,6 @@
 /*!
  * Aether Noise (aether-noise)
- * @version 1.0.2
+ * @version 1.0.3
  * @author neural-tinker
  * @license MIT
  * Copyright (c) 2026 neural-tinker
@@ -10,7 +10,7 @@
 const CARD_TAG = "aether-noise";
 const EDITOR_TAG = `${CARD_TAG}-editor`;
 const CARD_TITLE = "Aether Noise";
-const CARD_VERSION = "1.0.2";
+const CARD_VERSION = "1.0.3";
 const CARD_DESCRIPTION =
   "Procedural sleep soundscape station with 3-layer mixer, browser preview, and multi-room LIVE WAV fan-out.";
 const CARD_PREFIX = "aether_noise";
@@ -478,6 +478,51 @@ function resolveSignedEndpointUrl(rawPathOrUrl, hass = null) {
   return clean;
 }
 
+const MEDIA_PLAYER_ENTITY_SELECTOR = Object.freeze({
+  entity: Object.freeze({ domain: "media_player" }),
+});
+
+let _haSelectorChunkPromise = null;
+function ensureHaSelectorLoaded() {
+  if (typeof customElements === "undefined") {
+    return Promise.resolve(false);
+  }
+  if (customElements.get("ha-selector")) {
+    return Promise.resolve(true);
+  }
+  if (_haSelectorChunkPromise) {
+    return _haSelectorChunkPromise;
+  }
+  _haSelectorChunkPromise = (async () => {
+    try {
+      if (typeof window !== "undefined" && typeof window.loadCardHelpers === "function") {
+        await window.loadCardHelpers();
+      }
+    } catch (_) {}
+    if (customElements.get("ha-selector")) {
+      return true;
+    }
+    for (const coreTag of [
+      "hui-entities-card",
+      "hui-media-control-card",
+      "hui-tile-card",
+      "hui-glance-card",
+    ]) {
+      try {
+        const CoreCard = customElements.get(coreTag);
+        if (CoreCard && typeof CoreCard.getConfigElement === "function") {
+          await CoreCard.getConfigElement();
+          if (customElements.get("ha-selector")) {
+            return true;
+          }
+        }
+      } catch (_) {}
+    }
+    return Boolean(customElements.get("ha-selector"));
+  })();
+  return _haSelectorChunkPromise;
+}
+
 /* -------------------------------------------------------------------------- */
 /* Shared Visual Settings Editor (`<aether-noise-editor>`)                    */
 /* -------------------------------------------------------------------------- */
@@ -492,6 +537,95 @@ class AetherNoiseEditor extends HTMLElement {
     this._rendered = false;
     this._hapticsBound = false;
     this._lastSelectionHaptic = 0;
+    this._selectorCache = new Map();
+    this._lastAdminFlag = undefined;
+    this._lastUserId = undefined;
+  }
+
+  connectedCallback() {
+    this._warmNativeHaSelector();
+    if (this._rendered) {
+      this._syncHaPickers();
+    }
+  }
+
+  disconnectedCallback() {
+    if (!this._rendered || !this.shadowRoot) return;
+    for (const slotEl of this.shadowRoot.querySelectorAll("[data-picker-slot-for]")) {
+      if (slotEl._blurTimer) {
+        clearTimeout(slotEl._blurTimer);
+        slotEl._blurTimer = null;
+      }
+      slotEl._isInteracting = false;
+      if (slotEl.dataset.pickerMode === "ha-selector") {
+        slotEl.replaceChildren();
+        delete slotEl.dataset.pickerMode;
+        slotEl._lastEntitySig = undefined;
+      }
+    }
+  }
+
+  _warmNativeHaSelector() {
+    if (typeof customElements === "undefined" || customElements.get("ha-selector")) {
+      return;
+    }
+    if (typeof customElements.whenDefined === "function" && !this._waitingForHaSelector) {
+      this._waitingForHaSelector = true;
+      customElements
+        .whenDefined("ha-selector")
+        .then(() => {
+          this._waitingForHaSelector = false;
+          if (this._rendered && this.isConnected) {
+            this._syncHaPickers();
+          }
+        })
+        .catch(() => {
+          this._waitingForHaSelector = false;
+        });
+    }
+    ensureHaSelectorLoaded().then((ready) => {
+      if (ready && this._rendered && this.isConnected) {
+        this._syncHaPickers();
+      }
+    });
+  }
+
+  _getMemoizedEntitySelector(field) {
+    if (field.domain === "media_player") {
+      return MEDIA_PLAYER_ENTITY_SELECTOR;
+    }
+    const cacheKey = `${field.key}:${JSON.stringify(field.domain || "")}`;
+    if (!this._selectorCache.has(cacheKey)) {
+      this._selectorCache.set(
+        cacheKey,
+        Object.freeze({
+          entity: Object.freeze(field.domain ? { domain: field.domain } : {}),
+        })
+      );
+    }
+    return this._selectorCache.get(cacheKey);
+  }
+
+  _computePickerDomainSig(hass, field) {
+    const states = hass?.states;
+    if (!states || typeof states !== "object") return "";
+    const domains = field.domain
+      ? new Set(
+          (Array.isArray(field.domain) ? field.domain : [field.domain]).map((d) =>
+            String(d).toLowerCase()
+          )
+        )
+      : null;
+    const parts = [String(hass?.locale?.language || ""), String(Boolean(hass?.themes?.darkMode))];
+    for (const entId of Object.keys(states).sort()) {
+      const dom = entId.split(".")[0].toLowerCase();
+      if (domains && !domains.has(dom)) continue;
+      const st = states[entId];
+      parts.push(
+        `${entId}:${st?.state || ""}:${st?.attributes?.friendly_name || ""}:${st?.attributes?.icon || ""}`
+      );
+    }
+    return parts.join("|");
   }
 
   _initHaptics() {
@@ -523,9 +657,15 @@ class AetherNoiseEditor extends HTMLElement {
   }
 
   set hass(hass) {
+    const nextAdmin = hass?.user?.is_admin;
+    const nextUserId = hass?.user?.id;
     this._hass = hass;
     if (this._rendered) {
-      this._syncAdminVisibility();
+      if (nextAdmin !== this._lastAdminFlag || nextUserId !== this._lastUserId) {
+        this._lastAdminFlag = nextAdmin;
+        this._lastUserId = nextUserId;
+        this._syncAdminVisibility();
+      }
       this._syncHaPickers();
     }
   }
@@ -614,6 +754,10 @@ class AetherNoiseEditor extends HTMLElement {
           align-items: center;
           justify-content: center;
           flex-shrink: 0;
+        }
+        ha-selector {
+          display: block;
+          width: 100%;
         }
         .editor-root {
           display: flex;
@@ -736,6 +880,7 @@ class AetherNoiseEditor extends HTMLElement {
     `;
 
     this._initHaptics();
+    this._warmNativeHaSelector();
     const container = this.shadowRoot.querySelector('[data-role="editor-controls"]');
 
     for (const field of EDITOR_SCHEMA) {
@@ -871,6 +1016,7 @@ class AetherNoiseEditor extends HTMLElement {
 
         const pickerSlot = document.createElement("div");
         pickerSlot.dataset.pickerSlotFor = field.key;
+        this._bindPickerInteractionGuard(pickerSlot, field);
         this._mountPickerControl(pickerSlot, field);
 
         row.append(header, pickerSlot);
@@ -906,77 +1052,153 @@ class AetherNoiseEditor extends HTMLElement {
     });
 
     this._rendered = true;
+    this._lastAdminFlag = this._hass?.user?.is_admin;
+    this._lastUserId = this._hass?.user?.id;
     this._syncAdminVisibility();
     this._syncHaPickers();
   }
 
-  _mountPickerControl(slotEl, field) {
-    if (!slotEl) return;
-    if (slotEl.dataset.pickerMode === "combobox") return;
+  _bindPickerInteractionGuard(slotEl, field) {
+    if (!slotEl || slotEl._guardBound) return;
+    slotEl._guardBound = true;
+    slotEl._isInteracting = false;
+    slotEl._blurTimer = null;
 
-    slotEl.replaceChildren();
-    slotEl.dataset.pickerMode = "combobox";
-    const curVal = String(this._config[field.key] ?? DEFAULT_CONFIG[field.key] ?? "");
-
-    const wrap = document.createElement("div");
-    wrap.style.cssText = "position:relative;display:flex;align-items:center;gap:6px;";
-
-    const listId = `datalist-${field.key}`;
-    const input = document.createElement("input");
-    input.type = "text";
-    input.id = `ctrl-${field.key}`;
-    input.dataset.key = field.key;
-    input.setAttribute("list", listId);
-    input.placeholder = field.placeholder || "Search or select entity...";
-    input.value = curVal;
-    input.style.paddingInlineEnd = "30px";
-
-    const clearBtn = document.createElement("button");
-    clearBtn.type = "button";
-    clearBtn.dataset.haptic = "light";
-    clearBtn.title = `Clear ${field.label}`;
-    clearBtn.setAttribute("aria-label", `Clear ${field.label}`);
-    clearBtn.hidden = !curVal;
-    clearBtn.style.cssText =
-      "position:absolute;inset-inline-end:6px;width:22px;height:22px;padding:0;border:none;border-radius:50%;background:transparent;color:var(--secondary-text-color,#727272);cursor:pointer;display:inline-flex;align-items:center;justify-content:center;";
-    const clearIcon = document.createElement("ha-icon");
-    clearIcon.setAttribute("icon", "mdi:close");
-    clearIcon.setAttribute("aria-hidden", "true");
-    clearBtn.appendChild(clearIcon);
-
-    const syncClearVisibility = () => {
-      clearBtn.hidden = !input.value.trim();
+    const markActive = () => {
+      if (slotEl._blurTimer) {
+        clearTimeout(slotEl._blurTimer);
+        slotEl._blurTimer = null;
+      }
+      slotEl._isInteracting = true;
     };
 
-    clearBtn.addEventListener("click", () => {
-      input.value = "";
-      syncClearVisibility();
-      this._updateField(field.key, "");
-    });
-
-    input.addEventListener("input", () => {
-      const trimmed = input.value.trim();
-      syncClearVisibility();
-      if (trimmed === "" || this._hass?.states?.[trimmed]) {
-        this._updateField(field.key, trimmed);
+    const scheduleRelease = () => {
+      if (slotEl._blurTimer) {
+        clearTimeout(slotEl._blurTimer);
       }
-    });
-    input.addEventListener("change", () => {
-      const trimmed = input.value.trim();
-      syncClearVisibility();
-      this._updateField(field.key, trimmed);
-    });
+      slotEl._blurTimer = setTimeout(() => {
+        slotEl._blurTimer = null;
+        const stillFocused =
+          (typeof slotEl.matches === "function" && slotEl.matches(":focus-within")) ||
+          (this.shadowRoot?.activeElement && slotEl.contains(this.shadowRoot.activeElement));
+        if (!stillFocused) {
+          slotEl._isInteracting = false;
+          if (slotEl._pendingHassSync && this._rendered && this.isConnected) {
+            slotEl._pendingHassSync = false;
+            this._syncSinglePickerSlot(slotEl, field);
+          }
+        }
+      }, 260);
+    };
 
-    const datalist = document.createElement("datalist");
-    datalist.id = listId;
-    datalist.dataset.datalistFor = field.key;
-    wrap.append(input, clearBtn, datalist);
-    slotEl.appendChild(wrap);
-    this._populateFallbackDatalist(datalist, field);
+    slotEl.addEventListener("pointerdown", markActive, { passive: true });
+    slotEl.addEventListener("touchstart", markActive, { passive: true });
+    slotEl.addEventListener("focusin", markActive);
+    slotEl.addEventListener("focusout", scheduleRelease);
   }
 
-  _populateFallbackDatalist(datalistEl, field) {
-    if (!datalistEl) return;
+  _isPickerSlotBusy(slotEl) {
+    if (!slotEl) return false;
+    if (slotEl._isInteracting) return true;
+    if (typeof slotEl.matches === "function" && slotEl.matches(":focus-within")) {
+      return true;
+    }
+    const active = this.shadowRoot?.activeElement;
+    return Boolean(active && slotEl.contains(active));
+  }
+
+  _isInsideHomeAssistantContext() {
+    if (!this.isConnected) return false;
+    let node = this;
+    while (node) {
+      const tag = node.tagName ? node.tagName.toUpperCase() : "";
+      if (tag === "HOME-ASSISTANT") {
+        return true;
+      }
+      const root = typeof node.getRootNode === "function" ? node.getRootNode() : null;
+      if (node.parentElement) {
+        node = node.parentElement;
+      } else if (root && root !== document && root.host) {
+        node = root.host;
+      } else {
+        node = null;
+      }
+    }
+    return false;
+  }
+
+  _hasLiveHaSelectorHass() {
+    return Boolean(
+      this._isInsideHomeAssistantContext() &&
+        this._hass &&
+        typeof this._hass === "object" &&
+        typeof this._hass.localize === "function" &&
+        this._hass.states &&
+        typeof this._hass.states === "object"
+    );
+  }
+
+  _mountPickerControl(slotEl, field) {
+    if (!slotEl) return;
+    const useHaSelector =
+      this._hasLiveHaSelectorHass() &&
+      typeof customElements !== "undefined" &&
+      Boolean(customElements.get("ha-selector"));
+    const desiredMode = useHaSelector ? "ha-selector" : "fallback-select";
+    if (slotEl.dataset.pickerMode === desiredMode) return;
+    if (
+      desiredMode === "ha-selector" &&
+      slotEl.dataset.pickerMode &&
+      this._isPickerSlotBusy(slotEl)
+    ) {
+      slotEl._pendingHassSync = true;
+      return;
+    }
+
+    slotEl.replaceChildren();
+    slotEl.dataset.pickerMode = desiredMode;
+    slotEl._lastEntitySig = undefined;
+    const curVal = String(this._config[field.key] ?? DEFAULT_CONFIG[field.key] ?? "").trim();
+
+    if (useHaSelector) {
+      const sel = document.createElement("ha-selector");
+      sel.id = `ctrl-${field.key}`;
+      sel.dataset.key = field.key;
+      sel.dataset.haSelectorKind = "entity";
+      sel.hass = this._hass;
+      sel.label = "";
+      sel.required = false;
+      sel.selector = this._getMemoizedEntitySelector(field);
+      slotEl._lastEntitySig = this._computePickerDomainSig(this._hass, field);
+      sel.value = curVal || undefined;
+      sel.addEventListener("value-changed", (ev) => {
+        ev.stopPropagation();
+        const nextVal = typeof ev.detail?.value === "string" ? ev.detail.value.trim() : "";
+        if (nextVal !== String(this._config[field.key] ?? "")) {
+          this._haptic("selection");
+          this._updateField(field.key, nextVal);
+        }
+      });
+      slotEl.appendChild(sel);
+      return;
+    }
+
+    // Touch-safe native <select> fallback when <ha-selector> is absent (never <datalist> autofill)
+    const select = document.createElement("select");
+    select.id = `ctrl-${field.key}`;
+    select.dataset.key = field.key;
+    select.setAttribute("aria-label", field.label);
+    select.addEventListener("change", () => {
+      this._haptic("selection");
+      this._updateField(field.key, select.value);
+    });
+    slotEl.appendChild(select);
+    this._populateFallbackEntitySelect(select, field, curVal);
+    slotEl._lastEntitySig = this._computePickerDomainSig(this._hass, field);
+  }
+
+  _populateFallbackEntitySelect(selectEl, field, selectedVal = "") {
+    if (!selectEl) return;
     const states = this._hass?.states || {};
     const domains = field.domain
       ? new Set(
@@ -985,16 +1207,62 @@ class AetherNoiseEditor extends HTMLElement {
           )
         )
       : null;
+
     const optionNodes = [];
+    const noneOpt = document.createElement("option");
+    noneOpt.value = "";
+    noneOpt.textContent = field.placeholder || "None (auto-select speaker)";
+    optionNodes.push(noneOpt);
+
+    const seen = new Set([""]);
     for (const [entId, st] of Object.entries(states).sort(([a], [b]) => a.localeCompare(b))) {
       const dom = entId.split(".")[0].toLowerCase();
       if (domains && !domains.has(dom)) continue;
+      seen.add(entId);
       const opt = document.createElement("option");
       opt.value = entId;
-      opt.textContent = formatHaEntityName(this._hass, st, entId);
+      const friendly = formatHaEntityName(this._hass, st, entId);
+      opt.textContent = friendly !== entId ? `${friendly} (${entId})` : entId;
       optionNodes.push(opt);
     }
-    datalistEl.replaceChildren(...optionNodes);
+
+    if (selectedVal && !seen.has(selectedVal)) {
+      const customOpt = document.createElement("option");
+      customOpt.value = selectedVal;
+      customOpt.textContent = selectedVal;
+      optionNodes.push(customOpt);
+    }
+
+    selectEl.replaceChildren(...optionNodes);
+    selectEl.value = selectedVal;
+  }
+
+  _syncSinglePickerSlot(slotEl, field) {
+    this._mountPickerControl(slotEl, field);
+    const nextSig = this._computePickerDomainSig(this._hass, field);
+    const sel = slotEl.querySelector("ha-selector");
+    if (sel && this._hasLiveHaSelectorHass()) {
+      if (!sel.hass || nextSig !== slotEl._lastEntitySig) {
+        if (sel.hass && this._isPickerSlotBusy(slotEl)) {
+          slotEl._pendingHassSync = true;
+          return;
+        }
+        sel.hass = this._hass;
+        slotEl._lastEntitySig = nextSig;
+      }
+      return;
+    }
+
+    const fallbackSelect = slotEl.querySelector("select");
+    if (fallbackSelect && nextSig !== slotEl._lastEntitySig) {
+      if (this._isPickerSlotBusy(slotEl)) {
+        slotEl._pendingHassSync = true;
+        return;
+      }
+      const curVal = String(this._config[field.key] ?? DEFAULT_CONFIG[field.key] ?? "").trim();
+      this._populateFallbackEntitySelect(fallbackSelect, field, curVal);
+      slotEl._lastEntitySig = nextSig;
+    }
   }
 
   _syncHaPickers() {
@@ -1003,9 +1271,7 @@ class AetherNoiseEditor extends HTMLElement {
       if (field.type !== "entity") continue;
       const slotEl = this.shadowRoot.querySelector(`[data-picker-slot-for="${field.key}"]`);
       if (!slotEl) continue;
-      this._mountPickerControl(slotEl, field);
-      const dl = slotEl.querySelector(`[data-datalist-for="${field.key}"]`);
-      this._populateFallbackDatalist(dl, field);
+      this._syncSinglePickerSlot(slotEl, field);
     }
   }
 
@@ -1018,8 +1284,9 @@ class AetherNoiseEditor extends HTMLElement {
       if (field.type === "boolean") {
         control.checked = Boolean(val);
       } else if (control.tagName === "HA-SELECTOR") {
-        if ((control.value || "") !== String(val ?? "")) {
-          control.value = String(val ?? "");
+        const cleanVal = String(val ?? "").trim();
+        if (String(control.value ?? "") !== cleanVal) {
+          control.value = cleanVal || undefined;
         }
       } else {
         if (this.shadowRoot.activeElement !== control) {
@@ -1135,9 +1402,13 @@ class AetherNoiseCard extends HTMLElement {
     this._selectedDuration = "0";
 
     this._previewAudio = null;
+    this._previewBlobUrl = "";
     this._previewPlaying = false;
     this._previewLoading = false;
     this._previewReqToken = 0;
+
+    this._highlightLayer = 0;
+    this._highlightUntil = 0;
 
     this._statusNotice = "";
     this._statusNoticeTone = "info";
@@ -1155,6 +1426,12 @@ class AetherNoiseCard extends HTMLElement {
     this._boundWindowResize = () => this._handleViewportEnvironmentChange();
     this._boundVisibilityChange = () => this._handleVisibilityChange();
     this._resolveAssetUrl = (relPath) => resolveAssetUrl(relPath, this._hass);
+  }
+
+  _triggerLayerHighlight(layerIndex) {
+    const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+    this._highlightLayer = Number(layerIndex) || 0;
+    this._highlightUntil = now + 1500;
   }
 
   set isPanel(value) {
@@ -1507,6 +1784,15 @@ class AetherNoiseCard extends HTMLElement {
     btn.setAttribute("aria-label", labelText);
   }
 
+  _revokePreviewBlobUrl() {
+    if (this._previewBlobUrl && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+      try {
+        URL.revokeObjectURL(this._previewBlobUrl);
+      } catch (_) {}
+    }
+    this._previewBlobUrl = "";
+  }
+
   _stopBrowserPreview() {
     this._previewReqToken += 1;
     this._previewLoading = false;
@@ -1519,6 +1805,7 @@ class AetherNoiseCard extends HTMLElement {
       } catch (_) {}
       this._previewAudio = null;
     }
+    this._revokePreviewBlobUrl();
     this._syncPreviewButtonUi();
   }
 
@@ -1647,15 +1934,71 @@ class AetherNoiseCard extends HTMLElement {
       const resolvedUrl = resolveSignedEndpointUrl(rawUrl, this._hass);
       if (!resolvedUrl) return;
 
-      this._previewAudio.src = resolvedUrl;
+      // Pre-fetch updated WAV clip into memory while existing audio keeps playing uninterrupted
+      let nextPlayUrl = resolvedUrl;
+      let nextBlobUrl = "";
+      if (
+        typeof fetch === "function" &&
+        typeof URL !== "undefined" &&
+        typeof URL.createObjectURL === "function" &&
+        !/^(?:blob:|data:)/i.test(resolvedUrl)
+      ) {
+        try {
+          const wavResp = await fetch(resolvedUrl, { credentials: "same-origin" });
+          if (wavResp.ok) {
+            const blob = await wavResp.blob();
+            if (blob && blob.size > 44) {
+              nextBlobUrl = URL.createObjectURL(blob);
+              nextPlayUrl = nextBlobUrl;
+            }
+          }
+        } catch (_) {
+          // Fall back cleanly to direct signed URL if fetch is blocked
+        }
+      }
+
+      if (reqToken !== this._previewReqToken || !this._previewPlaying || !this._previewAudio) {
+        if (nextBlobUrl) {
+          try {
+            URL.revokeObjectURL(nextBlobUrl);
+          } catch (_) {}
+        }
+        return;
+      }
+
+      const prevTime = Number(this._previewAudio.currentTime) || 0;
+      const oldBlobUrl = this._previewBlobUrl;
+      this._previewBlobUrl = nextBlobUrl;
+
+      this._previewAudio.src = nextPlayUrl;
       this._previewAudio.loop = true;
+      if (prevTime > 0.35) {
+        const restoreOffset = () => {
+          try {
+            const dur = Number(this._previewAudio?.duration) || 0;
+            if (this._previewAudio && Number.isFinite(dur) && dur > 1.0) {
+              this._previewAudio.currentTime = prevTime % dur;
+            }
+          } catch (_) {}
+        };
+        this._previewAudio.addEventListener("loadedmetadata", restoreOffset, { once: true });
+      }
       await this._previewAudio.play();
+
+      if (oldBlobUrl && oldBlobUrl !== nextBlobUrl) {
+        try {
+          URL.revokeObjectURL(oldBlobUrl);
+        } catch (_) {}
+      }
 
       const alpha = p?.effective_params?.noise_alpha ?? "--";
       const warmth = p?.effective_params?.warmth ?? "--";
+      const natureName =
+        NATURE_LAYER_CHOICES.find((c) => c.value === p?.effective_params?.nature_layer)?.label ||
+        "None";
       const seedLabel = p?.seed ? `#${p.seed}` : "Auto";
       this._setNotice(
-        `Playing Preview · Seed ${seedLabel} · Warmth ${warmth}% (α=${alpha})`,
+        `Preview · ${natureName} · Warmth ${warmth}% (α=${alpha}) · ${seedLabel}`,
         "success",
         false
       );
@@ -2075,8 +2418,19 @@ class AetherNoiseCard extends HTMLElement {
 
   _handleViewportEnvironmentChange() {
     if (!this._domBuilt || this._pickerPreviewMode) return;
-    const viewport = this.shadowRoot?.querySelector('[data-role="viewport"]');
-    this._applyFullscreenHeight(viewport);
+    const nextFullscreen = String(this._isFullHeightActive());
+    const liveEditor = this.shadowRoot?.querySelector('[data-role="live-editor"]');
+    const drawerFocused =
+      this._drawerOpen &&
+      Boolean(
+        liveEditor?.shadowRoot?.activeElement ||
+          (typeof liveEditor?.matches === "function" && liveEditor.matches(":focus-within"))
+      );
+    // Avoid resizing fullscreen viewport when mobile soft keyboard opens inside the Settings Drawer
+    if (!drawerFocused || nextFullscreen !== this.dataset.fullscreen) {
+      const viewport = this.shadowRoot?.querySelector('[data-role="viewport"]');
+      this._applyFullscreenHeight(viewport);
+    }
     if (typeof this._resizeCanvasNow === "function") {
       this._resizeCanvasNow();
     }
@@ -2154,7 +2508,15 @@ class AetherNoiseCard extends HTMLElement {
           --an-success: var(--success-color, #43a047);
           --an-warning: var(--warning-color, #ffa600);
           --an-error: var(--error-color, #db4437);
+          --an-layer-1: #0288d1;
+          --an-layer-2: #00897b;
+          --an-layer-3: #8e24aa;
           font-family: var(--ha-font-family-body, var(--paper-font-body1_-_font-family, Roboto, Noto, system-ui, -apple-system, sans-serif));
+        }
+        :host([data-dark="true"]) {
+          --an-layer-1: #29b6f6;
+          --an-layer-2: #00e676;
+          --an-layer-3: #e040fb;
         }
         [hidden] {
           display: none !important;
@@ -2309,7 +2671,7 @@ class AetherNoiseCard extends HTMLElement {
         }
         .visualizer-wrap {
           position: relative;
-          height: 50px;
+          height: 66px;
           margin: 0 14px 6px;
           border-radius: 10px;
           overflow: hidden;
@@ -2321,6 +2683,51 @@ class AetherNoiseCard extends HTMLElement {
           display: block;
           width: 100%;
           height: 100%;
+        }
+        .visualizer-legend {
+          position: absolute;
+          top: 5px;
+          inset-inline-start: 8px;
+          display: inline-flex;
+          align-items: center;
+          gap: 8px;
+          padding: 2px 7px;
+          border-radius: 999px;
+          background: color-mix(in srgb, var(--an-bg) 78%, transparent);
+          border: 1px solid color-mix(in srgb, var(--an-border) 65%, transparent);
+          font-size: 9.5px;
+          font-weight: 600;
+          letter-spacing: 0.02em;
+          color: var(--an-text);
+          pointer-events: none;
+          user-select: none;
+        }
+        .legend-chip {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          transition: opacity 0.18s ease;
+        }
+        .legend-chip[data-muted="true"] {
+          opacity: 0.42;
+        }
+        .legend-dot {
+          width: 7px;
+          height: 7px;
+          border-radius: 50%;
+          flex-shrink: 0;
+        }
+        .legend-dot[data-layer="1"] {
+          background: var(--an-layer-1);
+          box-shadow: 0 0 6px color-mix(in srgb, var(--an-layer-1) 60%, transparent);
+        }
+        .legend-dot[data-layer="2"] {
+          background: var(--an-layer-2);
+          box-shadow: 0 0 6px color-mix(in srgb, var(--an-layer-2) 60%, transparent);
+        }
+        .legend-dot[data-layer="3"] {
+          background: var(--an-layer-3);
+          box-shadow: 0 0 6px color-mix(in srgb, var(--an-layer-3) 60%, transparent);
         }
         .subwave-bar {
           position: relative;
@@ -2484,11 +2891,46 @@ class AetherNoiseCard extends HTMLElement {
           min-width: 0;
         }
         .section-label {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
           font-size: 11.5px;
           font-weight: 600;
           letter-spacing: 0.02em;
           text-transform: uppercase;
           color: var(--an-muted);
+        }
+        .layer-block {
+          --layer-accent: var(--an-primary);
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          padding-inline-start: 8px;
+          border-inline-start: 3px solid var(--layer-accent);
+          border-radius: 2px;
+          min-width: 0;
+        }
+        .layer-block + .layer-block {
+          margin-top: 4px;
+          padding-top: 6px;
+          border-top: 1px solid color-mix(in srgb, var(--an-border) 55%, transparent);
+        }
+        .layer-block[data-layer="1"] {
+          --layer-accent: var(--an-layer-1);
+        }
+        .layer-block[data-layer="2"] {
+          --layer-accent: var(--an-layer-2);
+        }
+        .layer-block[data-layer="3"] {
+          --layer-accent: var(--an-layer-3);
+        }
+        .layer-swatch {
+          width: 8px;
+          height: 8px;
+          border-radius: 50%;
+          background: var(--layer-accent);
+          box-shadow: 0 0 6px color-mix(in srgb, var(--layer-accent) 55%, transparent);
+          flex-shrink: 0;
         }
         .metric-pill {
           font-variant-numeric: tabular-nums;
@@ -2496,12 +2938,14 @@ class AetherNoiseCard extends HTMLElement {
           font-weight: 600;
           padding: 2px 7px;
           border-radius: 999px;
-          background: color-mix(in srgb, var(--an-primary) 13%, var(--an-bg));
+          background: color-mix(in srgb, var(--layer-accent, var(--an-primary)) 15%, var(--an-bg));
+          border: 1px solid color-mix(in srgb, var(--layer-accent, var(--an-primary)) 34%, transparent);
           color: var(--an-text);
           white-space: nowrap;
         }
         .metric-pill[data-tone="random"] {
           background: color-mix(in srgb, var(--an-warning) 16%, var(--an-bg));
+          border-color: color-mix(in srgb, var(--an-warning) 40%, transparent);
           color: var(--an-warning);
         }
         .pill-group {
@@ -2529,10 +2973,14 @@ class AetherNoiseCard extends HTMLElement {
           --mdc-icon-size: 14px;
         }
         .choice-btn[aria-pressed="true"] {
-          background: var(--an-primary);
-          border-color: var(--an-primary);
-          color: var(--an-on-primary);
+          background: color-mix(in srgb, var(--layer-accent, var(--an-primary)) 22%, var(--an-bg));
+          border-color: var(--layer-accent, var(--an-primary));
+          box-shadow: inset 0 0 0 0.5px var(--layer-accent, var(--an-primary));
+          color: var(--an-text);
           font-weight: 600;
+        }
+        .choice-btn[aria-pressed="true"] ha-icon {
+          color: var(--layer-accent, var(--an-primary));
         }
         .slider-row {
           display: grid;
@@ -2551,7 +2999,7 @@ class AetherNoiseCard extends HTMLElement {
           width: 100%;
           min-width: 0;
           margin: 0;
-          accent-color: var(--an-primary);
+          accent-color: var(--layer-accent, var(--an-primary));
           cursor: pointer;
         }
         select.compact-select {
@@ -2758,7 +3206,7 @@ class AetherNoiseCard extends HTMLElement {
         .settings-drawer {
           position: absolute;
           top: 0;
-          inset-inline-end: 0;
+          inset-inline-end: -340px;
           bottom: 0;
           z-index: 11;
           width: min(320px, 88%);
@@ -2772,15 +3220,16 @@ class AetherNoiseCard extends HTMLElement {
           box-shadow: none;
           pointer-events: none;
           visibility: hidden;
-          transform: translateX(102%);
-          transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0.22s;
+          transform: none;
+          transition: inset-inline-end 0.22s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0.22s;
         }
         .settings-drawer[data-open="true"] {
-          transform: translateX(0);
+          inset-inline-end: 0;
+          transform: none;
           box-shadow: -8px 0 28px rgba(0, 0, 0, 0.2);
           pointer-events: auto;
           visibility: visible;
-          transition: transform 0.22s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0s;
+          transition: inset-inline-end 0.22s cubic-bezier(0.16, 1, 0.3, 1), visibility 0s linear 0s;
         }
         .drawer-header {
           display: flex;
@@ -2815,16 +3264,19 @@ class AetherNoiseCard extends HTMLElement {
         .drawer-body {
           flex: 1;
           overflow-y: auto;
-          padding: 12px 14px 16px;
+          -webkit-overflow-scrolling: touch;
+          overscroll-behavior: contain;
+          padding: 12px 14px 28px;
         }
       </style>
       <ha-card>
         <div class="viewport" data-role="viewport">
           <div class="picker-preview" data-role="picker-preview" aria-hidden="true">
             <svg viewBox="0 0 400 180" preserveAspectRatio="none">
-              <path d="M0,104 C68,74 132,126 200,96 C268,66 332,118 400,88 L400,180 L0,180 Z" fill="currentColor" opacity="0.14"/>
-              <path d="M0,122 C75,98 145,142 215,114 C285,86 345,130 400,108 L400,180 L0,180 Z" fill="currentColor" opacity="0.22"/>
-              <path d="M24,78 Q104,48 188,78 T376,74" fill="none" stroke="currentColor" stroke-width="2.5" opacity="0.55"/>
+              <path d="M0,118 C68,90 132,138 200,110 C268,84 332,132 400,104 L400,180 L0,180 Z" fill="var(--an-layer-1)" opacity="0.18"/>
+              <path d="M0,118 C68,90 132,138 200,110 C268,84 332,132 400,104" fill="none" stroke="var(--an-layer-1)" stroke-width="2.5" opacity="0.85"/>
+              <path d="M0,96 C58,64 118,122 192,86 C264,52 336,114 400,82" fill="none" stroke="var(--an-layer-2)" stroke-width="2.4" opacity="0.85"/>
+              <path d="M18,58 Q98,36 184,58 T382,54" fill="none" stroke="var(--an-layer-3)" stroke-width="2.2" opacity="0.8"/>
             </svg>
             <div class="picker-badge" data-role="picker-title">Aether Noise</div>
           </div>
@@ -2843,6 +3295,20 @@ class AetherNoiseCard extends HTMLElement {
 
             <div class="visualizer-wrap" data-role="visualizer-wrap">
               <canvas data-role="canvas"></canvas>
+              <div class="visualizer-legend" aria-hidden="true">
+                <span class="legend-chip" data-role="legend-layer-1">
+                  <span class="legend-dot" data-layer="1"></span>
+                  <span>1·Bed</span>
+                </span>
+                <span class="legend-chip" data-role="legend-layer-2">
+                  <span class="legend-dot" data-layer="2"></span>
+                  <span>2·Nature</span>
+                </span>
+                <span class="legend-chip" data-role="legend-layer-3">
+                  <span class="legend-dot" data-layer="3"></span>
+                  <span>3·Freq</span>
+                </span>
+              </div>
             </div>
 
             <div class="subwave-bar" data-role="subwave-bar">
@@ -2900,51 +3366,66 @@ class AetherNoiseCard extends HTMLElement {
 
             <div class="console-scroll">
               <section class="section-card" aria-label="Three Layer Sleep Mixer">
-                <div class="row-between">
-                  <span class="section-label">1. Masking Bed</span>
-                  <span class="metric-pill" data-role="warmth-badge">65%</span>
-                </div>
-                <div class="pill-group" data-role="base-type-pills"></div>
-                <div class="slider-row">
-                  <label class="slider-label" for="an-warmth">Warmth</label>
-                  <input id="an-warmth" type="range" min="0" max="100" step="1" data-role="warmth-slider" aria-label="Warmth" />
-                  <span class="metric-pill" data-role="alpha-badge">α 1.43</span>
-                </div>
-
-                <div class="row-between">
-                  <span class="section-label">2. Organic Nature</span>
-                  <span class="metric-pill" data-role="nature-badge">35%</span>
-                </div>
-                <div class="pill-group" data-role="nature-pills"></div>
-                <div class="slider-row">
-                  <label class="slider-label" for="an-nature-mix">Nature Mix</label>
-                  <input id="an-nature-mix" type="range" min="0" max="100" step="1" data-role="nature-slider" aria-label="Nature Mix" />
-                  <span class="metric-pill" data-role="nature-layer-badge">Ocean</span>
+                <div class="layer-block" data-layer="1">
+                  <div class="row-between">
+                    <span class="section-label">
+                      <span class="layer-swatch" aria-hidden="true"></span>
+                      <span>1. Masking Bed</span>
+                    </span>
+                    <span class="metric-pill" data-role="warmth-badge">65%</span>
+                  </div>
+                  <div class="pill-group" data-role="base-type-pills"></div>
+                  <div class="slider-row">
+                    <label class="slider-label" for="an-warmth">Warmth</label>
+                    <input id="an-warmth" type="range" min="0" max="100" step="1" data-role="warmth-slider" aria-label="Warmth" />
+                    <span class="metric-pill" data-role="alpha-badge">α 1.43</span>
+                  </div>
                 </div>
 
-                <div class="row-between">
-                  <label class="section-label" for="an-sleep-freq">3. Monaural Frequency (25% Cap)</label>
-                  <span class="metric-pill" data-role="freq-badge">15.0%</span>
+                <div class="layer-block" data-layer="2">
+                  <div class="row-between">
+                    <span class="section-label">
+                      <span class="layer-swatch" aria-hidden="true"></span>
+                      <span>2. Organic Nature</span>
+                    </span>
+                    <span class="metric-pill" data-role="nature-badge">35%</span>
+                  </div>
+                  <div class="pill-group" data-role="nature-pills"></div>
+                  <div class="slider-row">
+                    <label class="slider-label" for="an-nature-mix">Nature Mix</label>
+                    <input id="an-nature-mix" type="range" min="0" max="100" step="1" data-role="nature-slider" aria-label="Nature Mix" />
+                    <span class="metric-pill" data-role="nature-layer-badge">Ocean</span>
+                  </div>
                 </div>
-                <div class="speaker-grid">
-                  <select id="an-sleep-freq" class="compact-select" data-role="freq-select" aria-label="Monaural Sleep Frequency"></select>
-                  <button
-                    type="button"
-                    class="icon-btn"
-                    data-role="reroll-btn"
-                    data-haptic="light"
-                    title="Reroll Tonight's Seed"
-                    aria-label="Reroll Tonight's Seed"
-                  >
-                    <ha-icon icon="mdi:dice-multiple-outline" aria-hidden="true"></ha-icon>
-                  </button>
+
+                <div class="layer-block" data-layer="3">
+                  <div class="row-between">
+                    <label class="section-label" for="an-sleep-freq">
+                      <span class="layer-swatch" aria-hidden="true"></span>
+                      <span>3. Monaural Frequency (25% Cap)</span>
+                    </label>
+                    <span class="metric-pill" data-role="freq-badge">15.0%</span>
+                  </div>
+                  <div class="speaker-grid">
+                    <select id="an-sleep-freq" class="compact-select" data-role="freq-select" aria-label="Monaural Sleep Frequency"></select>
+                    <button
+                      type="button"
+                      class="icon-btn"
+                      data-role="reroll-btn"
+                      data-haptic="light"
+                      title="Reroll Tonight's Seed"
+                      aria-label="Reroll Tonight's Seed"
+                    >
+                      <ha-icon icon="mdi:dice-multiple-outline" aria-hidden="true"></ha-icon>
+                    </button>
+                  </div>
+                  <div class="slider-row">
+                    <label class="slider-label" for="an-freq-level">Level</label>
+                    <input id="an-freq-level" type="range" min="0" max="25" step="0.5" data-role="freq-slider" aria-label="Monaural Frequency Level" />
+                    <span class="metric-pill">Max 25%</span>
+                  </div>
                 </div>
-                <div class="slider-row">
-                  <label class="slider-label" for="an-freq-level">Level</label>
-                  <input id="an-freq-level" type="range" min="0" max="25" step="0.5" data-role="freq-slider" aria-label="Monaural Frequency Level" />
-                  <span class="metric-pill">Max 25%</span>
-                </div>
-                <div class="slider-row">
+                <div class="slider-row" style="margin-top:4px;padding-top:6px;border-top:1px solid color-mix(in srgb, var(--an-border) 55%, transparent);">
                   <label class="slider-label" for="an-drift">Telemetry</label>
                   <input id="an-drift" type="range" min="0" max="100" step="1" data-role="drift-slider" aria-label="Telemetry Drift" />
                   <span class="metric-pill" data-role="drift-badge">40%</span>
@@ -3065,6 +3546,7 @@ class AetherNoiseCard extends HTMLElement {
       text.textContent = item.label;
       btn.append(icon, text);
       btn.addEventListener("click", () => {
+        this._triggerLayerHighlight(1);
         this._queueMixerPatch({ base_type: item.value });
       });
       baseGroup.appendChild(btn);
@@ -3087,6 +3569,7 @@ class AetherNoiseCard extends HTMLElement {
       text.textContent = item.label;
       btn.append(icon, text);
       btn.addEventListener("click", () => {
+        this._triggerLayerHighlight(2);
         this._queueMixerPatch({ nature_layer: item.value });
       });
       natureGroup.appendChild(btn);
@@ -3169,7 +3652,7 @@ class AetherNoiseCard extends HTMLElement {
       }
     });
 
-    const bindRange = (role, paramKey, capWarnAt = null) => {
+    const bindRange = (role, paramKey, layerIdx, capWarnAt = null) => {
       const slider = this.shadowRoot.querySelector(`[data-role="${role}"]`);
       slider.addEventListener("input", () => {
         const val = Number(slider.value);
@@ -3181,18 +3664,20 @@ class AetherNoiseCard extends HTMLElement {
             this._haptic("selection");
           }
         }
+        this._triggerLayerHighlight(layerIdx);
         this._queueMixerPatch({ [paramKey]: val });
       });
     };
 
-    bindRange("warmth-slider", "warmth");
-    bindRange("nature-slider", "nature_mix");
-    bindRange("freq-slider", "frequency_level", 25);
-    bindRange("drift-slider", "telemetry_drift");
+    bindRange("warmth-slider", "warmth", 1);
+    bindRange("nature-slider", "nature_mix", 2);
+    bindRange("freq-slider", "frequency_level", 3, 25);
+    bindRange("drift-slider", "telemetry_drift", 1);
 
     const freqSelect = this.shadowRoot.querySelector('[data-role="freq-select"]');
     freqSelect.addEventListener("change", () => {
       this._haptic("selection");
+      this._triggerLayerHighlight(3);
       this._queueMixerPatch({ sleep_frequency: freqSelect.value });
     });
 
@@ -3361,6 +3846,17 @@ class AetherNoiseCard extends HTMLElement {
     setBadge("alpha-badge", `α ${Number(st.noise_alpha ?? 1.43).toFixed(2)}`);
     setBadge("nature-badge", `${Math.round(Number(st.nature_mix) || 0)}%`);
     setBadge("nature-layer-badge", natureChoice ? natureChoice.label : "Ocean");
+
+    const leg2 = this.shadowRoot.querySelector('[data-role="legend-layer-2"]');
+    if (leg2) {
+      leg2.dataset.muted = String(st.nature_layer === "none" || (Number(st.nature_mix) || 0) <= 0);
+    }
+    const leg3 = this.shadowRoot.querySelector('[data-role="legend-layer-3"]');
+    if (leg3) {
+      leg3.dataset.muted = String(
+        st.sleep_frequency === "off" || (Number(st.frequency_level) || 0) <= 0
+      );
+    }
     setBadge("drift-badge", `${Math.round(Number(st.telemetry_drift) || 0)}%`);
     setBadge("freq-badge", `${Number(st.frequency_level || 0).toFixed(1)}%`);
     setBadge("watchdog-badge", watchdogLabel);
@@ -3703,18 +4199,62 @@ class AetherNoiseCard extends HTMLElement {
 
   /* ---------------------- Acoustic Horizon Visualizer ---------------------- */
 
+  _detectDarkSurface(rawColor) {
+    if (typeof this._hass?.themes?.darkMode === "boolean") {
+      return this._hass.themes.darkMode;
+    }
+    const c = String(rawColor || "").trim();
+    const hexMatch = c.match(/^#([0-9a-f]{3}|[0-9a-f]{6})$/i);
+    if (hexMatch) {
+      const hex = hexMatch[1];
+      const r =
+        hex.length === 3 ? parseInt(hex[0] + hex[0], 16) : parseInt(hex.slice(0, 2), 16);
+      const g =
+        hex.length === 3 ? parseInt(hex[1] + hex[1], 16) : parseInt(hex.slice(2, 4), 16);
+      const b =
+        hex.length === 3 ? parseInt(hex[2] + hex[2], 16) : parseInt(hex.slice(4, 6), 16);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b < 135;
+    }
+    const rgbMatch = c.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (rgbMatch) {
+      const r = Number(rgbMatch[1]);
+      const g = Number(rgbMatch[2]);
+      const b = Number(rgbMatch[3]);
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b < 135;
+    }
+    return false;
+  }
+
   _readThemeColors() {
     if (typeof window === "undefined" || typeof window.getComputedStyle !== "function") {
-      return { bg: "#f5f5f5", primary: "#03a9f4", muted: "#727272" };
+      return {
+        bg: "#f5f5f5",
+        muted: "#727272",
+        isDark: false,
+        layer1: "#0288d1",
+        layer2: "#00897b",
+        layer3: "#8e24aa",
+      };
     }
     const cs = window.getComputedStyle(this);
-    const bg =
-      cs.getPropertyValue("--secondary-background-color").trim() ||
+    const cardBg =
       cs.getPropertyValue("--ha-card-background").trim() ||
-      "#f5f5f5";
-    const primary = cs.getPropertyValue("--primary-color").trim() || "#03a9f4";
+      cs.getPropertyValue("--card-background-color").trim() ||
+      "#ffffff";
+    const bg = cs.getPropertyValue("--secondary-background-color").trim() || cardBg || "#f5f5f5";
     const muted = cs.getPropertyValue("--secondary-text-color").trim() || "#727272";
-    return { bg, primary, muted };
+    const isDark = this._detectDarkSurface(bg || cardBg);
+    if (this.dataset.dark !== String(isDark)) {
+      this.dataset.dark = String(isDark);
+    }
+    return {
+      bg,
+      muted,
+      isDark,
+      layer1: isDark ? "#29b6f6" : "#0288d1",
+      layer2: isDark ? "#00e676" : "#00897b",
+      layer3: isDark ? "#e040fb" : "#8e24aa",
+    };
   }
 
   _applyConfigToView() {
@@ -3765,7 +4305,7 @@ class AetherNoiseCard extends HTMLElement {
       const rect = visWrap.getBoundingClientRect();
       const dpr = Math.min((typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1, 2);
       const width = Math.max(1, Math.floor((rect.width || 300) * dpr));
-      const height = Math.max(1, Math.floor((rect.height || 64) * dpr));
+      const height = Math.max(1, Math.floor((rect.height || 66) * dpr));
       if (canvas.width !== width || canvas.height !== height) {
         canvas.width = width;
         canvas.height = height;
@@ -3822,87 +4362,253 @@ class AetherNoiseCard extends HTMLElement {
       this._cachedThemeColors = this._readThemeColors();
     }
 
+    const nowMs = typeof performance !== "undefined" ? performance.now() : Date.now();
+    const hlLayer = nowMs < (this._highlightUntil || 0) ? this._highlightLayer : 0;
+
     const st = this._station || DEFAULT_STATION_STATE;
-    const active = Boolean(st.is_broadcasting || this._previewPlaying);
-    const speed = active ? 1.35 : 0.35;
-    this._wavePhase = (this._wavePhase + dt * speed) % (Math.PI * 200);
+    const playing = Boolean(st.is_broadcasting || this._previewPlaying);
+    const energized = playing || hlLayer > 0;
+    const speed = playing ? 1.55 : hlLayer > 0 ? 1.15 : 0.42;
+    this._wavePhase = (this._wavePhase + dt * speed) % (Math.PI * 240);
 
     const w = canvas.width || 300;
-    const h = canvas.height || 64;
-    const { bg, primary, muted } = this._cachedThemeColors;
+    const h = canvas.height || 66;
+    const dpr = Math.max(1, h / 66);
+    const { bg, muted, isDark, layer1, layer2, layer3 } = this._cachedThemeColors;
 
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
 
-    const warmthNorm = Math.max(0, Math.min(1, (Number(st.warmth) || 65) / 100));
-    const natureNorm =
-      st.nature_layer === "none"
-        ? 0
-        : Math.max(0, Math.min(1, (Number(st.nature_mix) || 35) / 100));
-    const freqNorm =
-      st.sleep_frequency === "off"
-        ? 0
-        : Math.max(0, Math.min(0.25, (Number(st.frequency_level) || 0) / 100));
+    const warmthNorm = Math.max(0, Math.min(1, (Number(st.warmth) ?? 65) / 100));
+    const driftNorm = Math.max(0, Math.min(1, (Number(st.telemetry_drift) ?? 40) / 100));
+    const natureOff = st.nature_layer === "none" || (Number(st.nature_mix) || 0) <= 0;
+    const natureNorm = natureOff
+      ? 0
+      : Math.max(0, Math.min(1, (Number(st.nature_mix) ?? 35) / 100));
+    const freqOff = st.sleep_frequency === "off" || (Number(st.frequency_level) || 0) <= 0;
+    const freqNorm = freqOff
+      ? 0
+      : Math.max(0, Math.min(1, (Number(st.frequency_level) ?? 0) / 25));
 
-    const midY = h * 0.56;
-    const baseAmp = h * (active ? 0.16 + warmthNorm * 0.12 : 0.08);
-    const natureAmp = h * (active ? 0.14 * natureNorm : 0.05 * natureNorm);
+    const steps = 96;
+    const ph = this._wavePhase;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
 
-    // Layer 1: Spectral masking bed fill
+    // =========================================================================
+    // LAYER 1 (Cyan): Base Masking Bed — Warmth spectral slope + Fan harmonics
+    // =========================================================================
+    const yBaseCenter = h * 0.72;
+    // As Nature Mix approaches 100%, Layer 1 gently yields headroom just like equal-power DSP
+    const baseMixWeight = natureOff ? 1.0 : 0.35 + 0.65 * Math.cos(natureNorm * Math.PI * 0.5);
+    const baseAmp =
+      h * (0.09 + 0.14 * warmthNorm) * baseMixWeight * (energized ? 1.0 : 0.78);
+    // Low warmth (0%) = bright dense high-frequency texture; High warmth (100%) = wide smooth bass rollers
+    const baseCycles = 5.2 - 3.5 * warmthNorm;
+    const brightJitterAmp = h * 0.045 * (1.0 - warmthNorm) * baseMixWeight;
+    const hasFan = st.base_type === "box_fan" || st.base_type === "noise_fan_blend";
+    const fanScale = st.base_type === "box_fan" ? 1.0 : st.base_type === "noise_fan_blend" ? 0.6 : 0.0;
+    const driftShift = Math.sin(ph * 0.31) * driftNorm * 1.35;
+
+    const l1Points = new Array(steps + 1);
+    for (let i = 0; i <= steps; i++) {
+      const u = i / steps;
+      const x = u * w;
+      const mainRoll =
+        Math.sin(u * Math.PI * baseCycles + ph * 0.95 + driftShift) * baseAmp +
+        Math.cos(u * Math.PI * (baseCycles * 1.7) - ph * 0.62) * (baseAmp * 0.32 * (0.4 + driftNorm));
+      const trebleGrain =
+        brightJitterAmp > 0.05
+          ? (Math.sin(u * 68 + ph * 4.4) * 0.6 + Math.cos(u * 113 - ph * 5.7) * 0.4) *
+            brightJitterAmp
+          : 0;
+      const fanBlade = hasFan
+        ? (Math.sin(u * 34 + ph * 3.6) * 0.68 + Math.sin(u * 68 + ph * 7.2 + 0.5) * 0.32) *
+          h *
+          0.058 *
+          fanScale *
+          baseMixWeight
+        : 0;
+      const y = Math.max(h * 0.16, Math.min(h * 0.96, yBaseCenter + mainRoll + trebleGrain + fanBlade));
+      l1Points[i] = [x, y];
+    }
+
+    ctx.save();
     ctx.beginPath();
     ctx.moveTo(0, h);
-    const steps = 48;
     for (let i = 0; i <= steps; i++) {
-      const x = (i / steps) * w;
-      const u = i / steps;
-      const fanRipple =
-        st.base_type !== "colored_noise"
-          ? Math.sin(u * 26 + this._wavePhase * 3.1) * h * 0.03
-          : 0;
-      const y =
-        midY +
-        Math.sin(u * Math.PI * (2.6 - warmthNorm * 1.1) + this._wavePhase) * baseAmp +
-        fanRipple;
-      ctx.lineTo(x, y);
+      ctx.lineTo(l1Points[i][0], l1Points[i][1]);
     }
     ctx.lineTo(w, h);
     ctx.closePath();
-    ctx.fillStyle = primary;
-    ctx.globalAlpha = active ? 0.22 : 0.11;
+    const grad1 = ctx.createLinearGradient(0, h * 0.35, 0, h);
+    grad1.addColorStop(0, layer1);
+    grad1.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = grad1;
+    ctx.globalAlpha = hlLayer === 1 ? 0.36 : energized ? 0.25 : 0.16;
     ctx.fill();
 
-    // Layer 2: Organic nature contour line
     ctx.beginPath();
     for (let i = 0; i <= steps; i++) {
-      const x = (i / steps) * w;
-      const u = i / steps;
-      const y =
-        midY -
-        h * 0.05 +
-        Math.sin(u * Math.PI * 3.4 - this._wavePhase * 0.82) * (baseAmp * 0.55 + natureAmp) +
-        Math.cos(u * Math.PI * 5.1 + this._wavePhase * 0.53) * natureAmp * 0.6;
-      if (i === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
+      if (i === 0) ctx.moveTo(l1Points[i][0], l1Points[i][1]);
+      else ctx.lineTo(l1Points[i][0], l1Points[i][1]);
     }
-    ctx.strokeStyle = active ? primary : muted;
-    ctx.globalAlpha = active ? 0.85 : 0.45;
-    ctx.lineWidth = Math.max(1.5, h * 0.032);
+    ctx.strokeStyle = layer1;
+    ctx.globalAlpha = hlLayer === 1 ? 1.0 : energized ? 0.92 : 0.72;
+    ctx.lineWidth = (hlLayer === 1 ? 3.0 : 2.15) * dpr;
+    if (hlLayer === 1) {
+      ctx.shadowColor = layer1;
+      ctx.shadowBlur = 8 * dpr;
+    }
     ctx.stroke();
+    ctx.restore();
 
-    // Layer 3: Monaural rhythmic horizon pulse (capped <= 25%)
-    if (freqNorm > 0.005) {
-      const pulse = 0.5 + 0.5 * Math.sin(this._wavePhase * 2.4);
+    // =========================================================================
+    // LAYER 2 (Emerald): Organic Nature — Ocean Surf, Rain Patter, Thunder, Wind
+    // =========================================================================
+    const yNatureCenter = h * 0.52;
+    ctx.save();
+    if (natureOff) {
       ctx.beginPath();
-      ctx.moveTo(w * 0.08, h * 0.22);
-      ctx.lineTo(w * 0.92, h * 0.22);
-      ctx.strokeStyle = primary;
-      ctx.globalAlpha = (0.18 + 0.45 * pulse) * (freqNorm / 0.25);
-      ctx.lineWidth = Math.max(1, h * 0.025);
+      ctx.setLineDash([4 * dpr, 5 * dpr]);
+      ctx.moveTo(0, yNatureCenter);
+      ctx.lineTo(w, yNatureCenter);
+      ctx.strokeStyle = layer2;
+      ctx.globalAlpha = isDark ? 0.28 : 0.24;
+      ctx.lineWidth = 1.2 * dpr;
+      ctx.stroke();
+    } else {
+      const nAmp = h * (0.04 + 0.23 * natureNorm) * (energized ? 1.0 : 0.82);
+      const nMode = st.nature_layer;
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const x = u * w;
+        let offset = 0;
+        if (nMode === "ocean") {
+          // Steep breaking surf crests + long receding beach troughs
+          const theta = u * Math.PI * 3.2 - ph * 1.05;
+          const skewed = Math.sin(theta + 0.62 * Math.sin(theta));
+          const foam = Math.pow(Math.max(0, skewed), 2.4) * Math.sin(u * 74 - ph * 4.8) * 0.22;
+          offset = -(skewed * 0.85 + foam) * nAmp;
+        } else if (nMode === "rain" || nMode === "rain_thunder") {
+          // Lively multi-droplet pitter-patter ripples (+ rolling low thunder swell)
+          const shower = Math.sin(u * Math.PI * 2.4 - ph * 0.7) * 0.25;
+          const drops =
+            Math.sin(u * 58 + ph * 5.2) * 0.36 +
+            Math.cos(u * 97 - ph * 6.9) * 0.28 +
+            Math.sin(u * 141 + ph * 8.3) * 0.18;
+          let thunder = 0;
+          if (nMode === "rain_thunder") {
+            const rumbleEnv = Math.pow(0.5 + 0.5 * Math.sin(ph * 0.55 - u * 1.8), 4.0);
+            thunder = Math.sin(u * Math.PI * 5.0 + ph * 2.3) * rumbleEnv * 0.68;
+          }
+          offset = (shower + drops + thunder) * nAmp;
+        } else if (nMode === "wind") {
+          // Sweeping variable-frequency resonant wind gusts with calm valleys
+          const gustEnv = Math.pow(
+            0.5 + 0.5 * Math.sin(u * Math.PI * 2.1 - ph * 0.88),
+            1.7
+          );
+          const sweepPhase = u * Math.PI * (3.0 + 4.5 * gustEnv) - ph * 1.65;
+          offset = Math.sin(sweepPhase) * (0.18 + 0.88 * gustEnv) * nAmp;
+        }
+        const y = Math.max(h * 0.1, Math.min(h * 0.94, yNatureCenter + offset));
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = layer2;
+      ctx.globalAlpha = hlLayer === 2 ? 1.0 : energized ? 0.94 : 0.76;
+      ctx.lineWidth = (hlLayer === 2 ? 3.1 : 2.25) * dpr;
+      if (hlLayer === 2) {
+        ctx.shadowColor = layer2;
+        ctx.shadowBlur = 8 * dpr;
+      }
       ctx.stroke();
     }
+    ctx.restore();
 
-    ctx.globalAlpha = 1;
+    // =========================================================================
+    // LAYER 3 (Violet-Magenta): Monaural Sleep Frequency (Hard-Capped <= 25%)
+    // =========================================================================
+    const yFreqCenter = h * 0.28;
+    ctx.save();
+    if (freqOff) {
+      ctx.beginPath();
+      ctx.setLineDash([2.5 * dpr, 5 * dpr]);
+      ctx.moveTo(0, yFreqCenter);
+      ctx.lineTo(w, yFreqCenter);
+      ctx.strokeStyle = layer3;
+      ctx.globalAlpha = isDark ? 0.26 : 0.22;
+      ctx.lineWidth = 1.15 * dpr;
+      ctx.stroke();
+    } else {
+      const fAmp = h * (0.03 + 0.16 * freqNorm) * (energized ? 1.0 : 0.84);
+      const fMode = st.sleep_frequency;
+
+      if (fMode === "warm_drone") {
+        // Dual-harmonic fifth chord ribbon (1x carrier + 1.5x fifth harmonic)
+        for (const [mult, alphaMul, wMul] of [
+          [1.0, 1.0, 1.0],
+          [1.5, 0.52, 0.7],
+        ]) {
+          ctx.beginPath();
+          for (let i = 0; i <= steps; i++) {
+            const u = i / steps;
+            const x = u * w;
+            const y =
+              yFreqCenter +
+              Math.sin(u * Math.PI * 4.0 * mult + ph * 1.25 * mult) * fAmp * (mult === 1 ? 0.78 : 0.52);
+            if (i === 0) ctx.moveTo(x, y);
+            else ctx.lineTo(x, y);
+          }
+          ctx.strokeStyle = layer3;
+          ctx.globalAlpha = (hlLayer === 3 ? 1.0 : energized ? 0.92 : 0.74) * alphaMul;
+          ctx.lineWidth = (hlLayer === 3 ? 2.9 : 2.1) * wMul * dpr;
+          if (hlLayer === 3 && mult === 1.0) {
+            ctx.shadowColor = layer3;
+            ctx.shadowBlur = 8 * dpr;
+          }
+          ctx.stroke();
+        }
+      } else {
+        ctx.beginPath();
+        for (let i = 0; i <= steps; i++) {
+          const u = i / steps;
+          const x = u * w;
+          let offset = 0;
+          if (fMode === "theta") {
+            // Faster 5.5 Hz rhythmic monaural wave train
+            const beat = 0.55 + 0.45 * Math.sin(u * Math.PI * 11.0 - ph * 2.6);
+            offset = Math.sin(u * Math.PI * 22.0 + ph * 3.1) * beat * fAmp;
+          } else if (fMode === "delta") {
+            // Slower, wider 2.5 Hz deep-sleep monaural pulse
+            const beat = 0.5 + 0.5 * Math.sin(u * Math.PI * 5.0 - ph * 1.25);
+            offset = Math.sin(u * Math.PI * 10.0 + ph * 1.6) * beat * fAmp;
+          } else if (fMode === "auto_fade_ramp") {
+            // Left-to-right 45m glide from Theta -> Delta -> smooth cosine fade to silence
+            const fadeEnv = u < 0.72 ? 1.0 : 0.5 * (1.0 + Math.cos((Math.PI * (u - 0.72)) / 0.28));
+            const localCycles = 16.0 - 10.0 * u;
+            offset = Math.sin(u * Math.PI * localCycles - ph * 1.9) * fadeEnv * fAmp;
+          } else {
+            offset = Math.sin(u * Math.PI * 7.0 - ph * 1.8) * fAmp;
+          }
+          const y = Math.max(h * 0.06, Math.min(h * 0.88, yFreqCenter + offset));
+          if (i === 0) ctx.moveTo(x, y);
+          else ctx.lineTo(x, y);
+        }
+        ctx.strokeStyle = layer3;
+        ctx.globalAlpha = hlLayer === 3 ? 1.0 : energized ? 0.94 : 0.76;
+        ctx.lineWidth = (hlLayer === 3 ? 3.0 : 2.15) * dpr;
+        if (hlLayer === 3) {
+          ctx.shadowColor = layer3;
+          ctx.shadowBlur = 8 * dpr;
+        }
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
   }
 }
 

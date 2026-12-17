@@ -4,7 +4,7 @@
   "target_type": "integration",
   "card_title": "Aether Noise",
   "card_description": "Procedural sleep soundscape station with 3-layer mixer, browser preview, and multi-room LIVE WAV fan-out.",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "github_owner": "neural-tinker",
   "repo_name": "aether-noise",
   "repo_url": "https://github.com/neural-tinker/aether-noise",
@@ -38,9 +38,10 @@
       }
     },
     "sensor.aether_noise_status": {
-      "state": "dormant",
+      "state": "42.5",
       "attributes": {
-        "friendly_name": "Aether Noise Status"
+        "friendly_name": "Aether Noise Status",
+        "unit_of_measurement": "W"
       }
     }
   },
@@ -246,9 +247,9 @@
       "watchdog_mode": "strict",
       "watchdog_max_retries": 4,
       "max_subscribers": 6,
-      "daily_seed": 883603184,
+      "daily_seed": 613850044,
       "reroll_offset": 0,
-      "noise_alpha": 1.413,
+      "noise_alpha": 1.4644,
       "buffer_seconds": 0,
       "lifeboat_active": false,
       "subscriber_count": 0,
@@ -267,18 +268,18 @@
         "sampled_activity_sensors": 0
       },
       "effective_params": {
-        "seed": 883603184,
+        "seed": 613850044,
         "base_type": "colored_noise",
-        "warmth": 64.23,
-        "noise_alpha": 1.413,
+        "warmth": 66.57,
+        "noise_alpha": 1.4644,
         "nature_layer": "ocean",
-        "nature_mix": 35.53,
+        "nature_mix": 35.47,
         "sleep_frequency": "off",
         "frequency_level": 15,
-        "fan_fundamental_hz": 60.73,
-        "ocean_cycle_seconds": 11.22,
-        "carrier_hz": 124.53,
-        "thunder_rate_per_min": 1.32
+        "fan_fundamental_hz": 60.63,
+        "ocean_cycle_seconds": 12.07,
+        "carrier_hz": 124.47,
+        "thunder_rate_per_min": 1.29
       }
     },
     "card_settings": {}
