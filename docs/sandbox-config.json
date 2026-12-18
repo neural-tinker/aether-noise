@@ -3,8 +3,8 @@
   "domain": "aether_noise",
   "target_type": "integration",
   "card_title": "Aether Noise",
-  "card_description": "Procedural sleep soundscape station with 3-layer mixer, browser preview, and multi-room LIVE WAV fan-out.",
-  "version": "1.0.3",
+  "card_description": "Procedural sleep soundscape station with 4-trace visualizer, dynamic multi-sound mixer, browser preview, and multi-room LIVE WAV fan-out.",
+  "version": "1.0.4",
   "github_owner": "neural-tinker",
   "repo_name": "aether-noise",
   "repo_url": "https://github.com/neural-tinker/aether-noise",
@@ -27,14 +27,16 @@
       "state": "idle",
       "attributes": {
         "friendly_name": "Master Bedroom Speaker",
-        "volume_level": 0.25
+        "volume_level": 0.25,
+        "supported_features": 21391
       }
     },
     "media_player.nursery_speaker": {
       "state": "idle",
       "attributes": {
         "friendly_name": "Nursery Speaker",
-        "volume_level": 0.22
+        "volume_level": 0.22,
+        "supported_features": 21391
       }
     },
     "sensor.aether_noise_status": {
@@ -237,7 +239,17 @@
       "random_override_active": false,
       "base_type": "colored_noise",
       "warmth": 65,
+      "fan_mix": 50,
       "nature_layer": "ocean",
+      "nature_layers": [
+        "ocean"
+      ],
+      "nature_levels": {
+        "ocean": 35,
+        "rain": 50,
+        "thunder": 35,
+        "wind": 35
+      },
       "nature_mix": 35,
       "sleep_frequency": "off",
       "frequency_level": 15,
@@ -247,9 +259,9 @@
       "watchdog_mode": "strict",
       "watchdog_max_retries": 4,
       "max_subscribers": 6,
-      "daily_seed": 613850044,
+      "daily_seed": 1663294877,
       "reroll_offset": 0,
-      "noise_alpha": 1.4644,
+      "noise_alpha": 1.4282,
       "buffer_seconds": 0,
       "lifeboat_active": false,
       "subscriber_count": 0,
@@ -265,21 +277,36 @@
         "indoor_temp_c": null,
         "temp_delta_c": null,
         "activity_score": null,
-        "sampled_activity_sensors": 0
+        "sampled_activity_sensors": 0,
+        "warmth_nudge_applied": -0.08,
+        "nature_mix_nudge_applied": -0.69,
+        "fan_hz_nudge_applied": -0.98,
+        "ocean_cycle_nudge_applied": -0.03,
+        "carrier_hz_nudge_applied": -0.69
       },
       "effective_params": {
-        "seed": 613850044,
+        "seed": 1663294877,
         "base_type": "colored_noise",
-        "warmth": 66.57,
-        "noise_alpha": 1.4644,
+        "warmth": 64.92,
+        "fan_mix": 50,
+        "noise_alpha": 1.4282,
         "nature_layer": "ocean",
-        "nature_mix": 35.47,
+        "nature_layers": [
+          "ocean"
+        ],
+        "nature_levels": {
+          "ocean": 34.31,
+          "rain": 50,
+          "thunder": 35,
+          "wind": 35
+        },
+        "nature_mix": 34.31,
         "sleep_frequency": "off",
         "frequency_level": 15,
-        "fan_fundamental_hz": 60.63,
-        "ocean_cycle_seconds": 12.07,
-        "carrier_hz": 124.47,
-        "thunder_rate_per_min": 1.29
+        "fan_fundamental_hz": 61.02,
+        "ocean_cycle_seconds": 11.47,
+        "carrier_hz": 123.31,
+        "thunder_rate_per_min": 1.43
       }
     },
     "card_settings": {}

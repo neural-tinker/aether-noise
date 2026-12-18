@@ -23,26 +23,35 @@ from homeassistant.util import dt as dt_util
 
 from .broadcast import SharedBroadcastManager
 from .const import (
+    ACTIVE_NATURE_SOURCES,
     BASE_TYPE_OPTIONS,
+    BaseType,
     CARD_SLUG,
     CONF_BASE_TYPE,
     CONF_DEFAULT_FADE_OUT_MINUTES,
     CONF_FADE_IN_SECONDS,
+    CONF_FAN_MIX,
     CONF_FREQUENCY_LEVEL,
     CONF_MAX_SUBSCRIBERS,
     CONF_NATURE_LAYER,
+    CONF_NATURE_LAYERS,
+    CONF_NATURE_LEVELS,
     CONF_NATURE_MIX,
     CONF_SLEEP_FREQUENCY,
     CONF_TELEMETRY_DRIFT,
     CONF_WARMTH,
     CONF_WATCHDOG_MAX_RETRIES,
     CONF_WATCHDOG_MODE,
+    DEFAULT_FAN_MIX,
     DEFAULT_GLOBAL_SETTINGS,
+    DEFAULT_NATURE_LEVELS,
     DEFAULT_STATION_SETTINGS,
     DEFAULT_STOP_FADE_SECONDS,
+    LEGACY_NATURE_ALIASES,
     MAX_CARD_SETTINGS_ENTRIES,
     MAX_FADE_IN_SECONDS,
     MAX_FADE_OUT_MINUTES,
+    MAX_FAN_MIX,
     MAX_FREQUENCY_LEVEL,
     MAX_MAX_SUBSCRIBERS,
     MAX_NATURE_MIX,
@@ -52,6 +61,7 @@ from .const import (
     MAX_WATCHDOG_RETRIES,
     MIN_FADE_IN_SECONDS,
     MIN_FADE_OUT_MINUTES,
+    MIN_FAN_MIX,
     MIN_FREQUENCY_LEVEL,
     MIN_MAX_SUBSCRIBERS,
     MIN_NATURE_MIX,
@@ -59,6 +69,7 @@ from .const import (
     MIN_WARMTH,
     MIN_WATCHDOG_RETRIES,
     NATURE_LAYER_OPTIONS,
+    NatureLayer,
     PREVIEW_DURATION_SECONDS,
     PREVIEW_SIGN_EXPIRATION_SECONDS,
     SLEEP_FREQUENCY_OPTIONS,
@@ -88,10 +99,15 @@ def _sanitize_slot_id(raw: Any, fallback: str = "default") -> str:
     return cleaned if cleaned else fallback
 
 
-def _normalize_station_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
+def _normalize_station_settings(
+    raw: dict[str, Any] | None,
+    *,
+    explicit_updates: set[str] | None = None,
+) -> dict[str, Any]:
     """Validate and clamp station mixer & guardrail settings."""
     src = raw if isinstance(raw, dict) else {}
-    out = dict(DEFAULT_STATION_SETTINGS)
+    changed = explicit_updates or set()
+    out = copy.deepcopy(DEFAULT_STATION_SETTINGS)
 
     if src.get(CONF_BASE_TYPE) in BASE_TYPE_OPTIONS:
         out[CONF_BASE_TYPE] = str(src[CONF_BASE_TYPE])
@@ -99,12 +115,101 @@ def _normalize_station_settings(raw: dict[str, Any] | None) -> dict[str, Any]:
         out[CONF_WARMTH] = round(
             clamp_float(float(src[CONF_WARMTH]), MIN_WARMTH, MAX_WARMTH), 2
         )
-    if src.get(CONF_NATURE_LAYER) in NATURE_LAYER_OPTIONS:
-        out[CONF_NATURE_LAYER] = str(src[CONF_NATURE_LAYER])
+    if CONF_FAN_MIX in src:
+        out[CONF_FAN_MIX] = round(
+            clamp_float(float(src[CONF_FAN_MIX]), MIN_FAN_MIX, MAX_FAN_MIX), 2
+        )
+
+    raw_layer = str(src.get(CONF_NATURE_LAYER) or out[CONF_NATURE_LAYER]).strip().lower()
+    raw_layer = LEGACY_NATURE_ALIASES.get(raw_layer, raw_layer)
+    if raw_layer in NATURE_LAYER_OPTIONS:
+        out[CONF_NATURE_LAYER] = raw_layer
+
+    norm_levels = {
+        key: float(DEFAULT_NATURE_LEVELS[key]) for key in ACTIVE_NATURE_SOURCES
+    }
+    raw_levels = src.get(CONF_NATURE_LEVELS)
+    if isinstance(raw_levels, dict):
+        if (
+            "rain_thunder" in raw_levels
+            and NatureLayer.THUNDER.value not in raw_levels
+        ):
+            norm_levels[NatureLayer.THUNDER.value] = round(
+                clamp_float(
+                    float(raw_levels["rain_thunder"]),
+                    MIN_NATURE_MIX,
+                    MAX_NATURE_MIX,
+                ),
+                2,
+            )
+        for key in ACTIVE_NATURE_SOURCES:
+            if key in raw_levels and raw_levels[key] is not None:
+                norm_levels[key] = round(
+                    clamp_float(
+                        float(raw_levels[key]),
+                        MIN_NATURE_MIX,
+                        MAX_NATURE_MIX,
+                    ),
+                    2,
+                )
+
+    raw_layers = src.get(CONF_NATURE_LAYERS)
+    if CONF_NATURE_LAYER in changed and CONF_NATURE_LAYERS not in changed:
+        norm_layers = (
+            []
+            if out[CONF_NATURE_LAYER] == NatureLayer.NONE.value
+            else [str(out[CONF_NATURE_LAYER])]
+        )
+    elif isinstance(raw_layers, (list, tuple)):
+        norm_layers = []
+        for item in raw_layers:
+            mapped = LEGACY_NATURE_ALIASES.get(
+                str(item or "").strip().lower(),
+                str(item or "").strip().lower(),
+            )
+            if mapped in ACTIVE_NATURE_SOURCES and mapped not in norm_layers:
+                norm_layers.append(mapped)
+        if norm_layers:
+            if out[CONF_NATURE_LAYER] not in norm_layers:
+                out[CONF_NATURE_LAYER] = norm_layers[0]
+        else:
+            out[CONF_NATURE_LAYER] = NatureLayer.NONE.value
+    else:
+        norm_layers = (
+            []
+            if out[CONF_NATURE_LAYER] == NatureLayer.NONE.value
+            else [str(out[CONF_NATURE_LAYER])]
+        )
+
     if CONF_NATURE_MIX in src:
         out[CONF_NATURE_MIX] = round(
             clamp_float(float(src[CONF_NATURE_MIX]), MIN_NATURE_MIX, MAX_NATURE_MIX), 2
         )
+
+    if CONF_NATURE_MIX in changed and CONF_NATURE_LEVELS not in changed and norm_layers:
+        if len(norm_layers) == 1:
+            norm_levels[norm_layers[0]] = float(out[CONF_NATURE_MIX])
+        else:
+            cur_max = max(norm_levels[k] for k in norm_layers)
+            if cur_max <= 1e-3:
+                for key in norm_layers:
+                    norm_levels[key] = float(out[CONF_NATURE_MIX])
+            else:
+                scale = float(out[CONF_NATURE_MIX]) / cur_max
+                for key in norm_layers:
+                    norm_levels[key] = round(
+                        clamp_float(norm_levels[key] * scale, MIN_NATURE_MIX, MAX_NATURE_MIX),
+                        2,
+                    )
+    elif not isinstance(raw_levels, dict) and norm_layers:
+        for key in norm_layers:
+            norm_levels[key] = float(out[CONF_NATURE_MIX])
+    elif norm_layers:
+        out[CONF_NATURE_MIX] = round(max(norm_levels[k] for k in norm_layers), 2)
+
+    out[CONF_NATURE_LAYERS] = norm_layers
+    out[CONF_NATURE_LEVELS] = norm_levels
+
     if src.get(CONF_SLEEP_FREQUENCY) in SLEEP_FREQUENCY_OPTIONS:
         out[CONF_SLEEP_FREQUENCY] = str(src[CONF_SLEEP_FREQUENCY])
     if CONF_FREQUENCY_LEVEL in src:
@@ -427,14 +532,27 @@ class AetherNoiseStationCoordinator:
         if seed == prev_seed:
             seed = ((seed + 7919) & 0x7FFFFFFF) or 1
 
-        base_type = rng.choice(BASE_TYPE_OPTIONS)
+        active_base_choices = [
+            b for b in BASE_TYPE_OPTIONS if b != BaseType.NONE.value
+        ]
+        base_type = rng.choice(active_base_choices)
         warmth = round(rng.uniform(20.0, 95.0), 1)
+        fan_mix = round(rng.uniform(30.0, 75.0), 1)
         nature_layer = rng.choice(NATURE_LAYER_OPTIONS)
+        nature_layers = (
+            []
+            if nature_layer == NatureLayer.NONE.value
+            else [nature_layer]
+        )
         nature_mix = (
             0.0
-            if nature_layer == "none"
+            if not nature_layers
             else round(rng.uniform(18.0, 85.0), 1)
         )
+        nature_levels = {
+            key: (nature_mix if key in nature_layers else float(DEFAULT_NATURE_LEVELS[key]))
+            for key in ACTIVE_NATURE_SOURCES
+        }
         sleep_frequency = rng.choice(SLEEP_FREQUENCY_OPTIONS)
         frequency_level = (
             0.0
@@ -448,8 +566,11 @@ class AetherNoiseStationCoordinator:
             seed=seed,
             base_type=base_type,
             warmth=warmth,
+            fan_mix=fan_mix,
             noise_alpha=alpha,
             nature_layer=nature_layer,
+            nature_layers=nature_layers,
+            nature_levels=nature_levels,
             nature_mix=nature_mix,
             sleep_frequency=sleep_frequency,
             frequency_level=frequency_level,
@@ -461,7 +582,10 @@ class AetherNoiseStationCoordinator:
         ephemeral_mixer = {
             CONF_BASE_TYPE: base_type,
             CONF_WARMTH: warmth,
+            CONF_FAN_MIX: fan_mix,
             CONF_NATURE_LAYER: nature_layer,
+            CONF_NATURE_LAYERS: nature_layers,
+            CONF_NATURE_LEVELS: nature_levels,
             CONF_NATURE_MIX: nature_mix,
             CONF_SLEEP_FREQUENCY: sleep_frequency,
             CONF_FREQUENCY_LEVEL: frequency_level,
@@ -585,7 +709,7 @@ class AetherNoiseStationCoordinator:
     @property
     def station_settings(self) -> dict[str, Any]:
         """Return a copy of persisted default station mixer & guardrail parameters."""
-        return dict(self._data["station_settings"])
+        return copy.deepcopy(self._data["station_settings"])
 
     @property
     def last_snapshot(self) -> TelemetrySnapshot | None:
@@ -624,7 +748,10 @@ class AetherNoiseStationCoordinator:
                     seed=today_seed,
                     base_type=st[CONF_BASE_TYPE],
                     warmth=st[CONF_WARMTH],
+                    fan_mix=st.get(CONF_FAN_MIX, DEFAULT_FAN_MIX),
                     nature_layer=st[CONF_NATURE_LAYER],
+                    nature_layers=list(st.get(CONF_NATURE_LAYERS) or []),
+                    nature_levels=dict(st.get(CONF_NATURE_LEVELS) or DEFAULT_NATURE_LEVELS),
                     nature_mix=st[CONF_NATURE_MIX],
                     sleep_frequency=st[CONF_SLEEP_FREQUENCY],
                     frequency_level=st[CONF_FREQUENCY_LEVEL],
@@ -642,7 +769,12 @@ class AetherNoiseStationCoordinator:
             "random_override_active": is_random,
             "base_type": active_mixer[CONF_BASE_TYPE],
             "warmth": active_mixer[CONF_WARMTH],
+            "fan_mix": active_mixer.get(CONF_FAN_MIX, DEFAULT_FAN_MIX),
             "nature_layer": active_mixer[CONF_NATURE_LAYER],
+            "nature_layers": list(active_mixer.get(CONF_NATURE_LAYERS) or []),
+            "nature_levels": dict(
+                active_mixer.get(CONF_NATURE_LEVELS) or DEFAULT_NATURE_LEVELS
+            ),
             "nature_mix": active_mixer[CONF_NATURE_MIX],
             "sleep_frequency": active_mixer[CONF_SLEEP_FREQUENCY],
             "frequency_level": active_mixer[CONF_FREQUENCY_LEVEL],
@@ -684,9 +816,12 @@ class AetherNoiseStationCoordinator:
         """Update persisted station mixer/guardrail parameters and hot-sync active DSP."""
         await self.async_load()
         async with self._lock:
-            merged = dict(self._data["station_settings"])
+            merged = copy.deepcopy(self._data["station_settings"])
             merged.update(updates)
-            self._data["station_settings"] = _normalize_station_settings(merged)
+            self._data["station_settings"] = _normalize_station_settings(
+                merged,
+                explicit_updates=set(updates.keys()),
+            )
             self._data["revision"] = int(self._data["revision"]) + 1
             await self._store.async_save(self._data)
 
@@ -812,7 +947,10 @@ class AetherNoiseStationCoordinator:
             allowed_keys = {
                 CONF_BASE_TYPE,
                 CONF_WARMTH,
+                CONF_FAN_MIX,
                 CONF_NATURE_LAYER,
+                CONF_NATURE_LAYERS,
+                CONF_NATURE_LEVELS,
                 CONF_NATURE_MIX,
                 CONF_SLEEP_FREQUENCY,
                 CONF_FREQUENCY_LEVEL,

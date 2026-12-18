@@ -26,13 +26,18 @@ from .const import (
 from .storage import AetherNoiseStationCoordinator
 
 LABEL_ALIASES: dict[str, str] = {
+    "none": "none",
     "colored noise": "colored_noise",
     "box fan": "box_fan",
+    "noise + fan": "noise_fan_blend",
     "noise + fan blend": "noise_fan_blend",
-    "none": "none",
     "ocean": "ocean",
     "rain": "rain",
-    "rain + distant thunder": "rain_thunder",
+    "thunder": "thunder",
+    "distant thunder": "thunder",
+    "rain_thunder": "thunder",
+    "rain + thunder": "thunder",
+    "rain + distant thunder": "thunder",
     "wind": "wind",
     "off": "off",
     "theta": "theta",

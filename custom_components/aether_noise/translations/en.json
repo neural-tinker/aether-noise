@@ -58,9 +58,10 @@
       "base_type": {
         "name": "Base type",
         "state": {
+          "none": "None",
           "colored_noise": "Colored Noise",
           "box_fan": "Box Fan",
-          "noise_fan_blend": "Noise + Fan Blend"
+          "noise_fan_blend": "Noise + Fan"
         }
       },
       "nature_layer": {
@@ -69,7 +70,7 @@
           "none": "None",
           "ocean": "Ocean",
           "rain": "Rain",
-          "rain_thunder": "Rain + Distant Thunder",
+          "thunder": "Thunder",
           "wind": "Wind"
         }
       },

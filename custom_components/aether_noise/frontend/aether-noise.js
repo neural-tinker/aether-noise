@@ -1,6 +1,6 @@
 /*!
  * Aether Noise (aether-noise)
- * @version 1.0.3
+ * @version 1.0.4
  * @author neural-tinker
  * @license MIT
  * Copyright (c) 2026 neural-tinker
@@ -10,9 +10,9 @@
 const CARD_TAG = "aether-noise";
 const EDITOR_TAG = `${CARD_TAG}-editor`;
 const CARD_TITLE = "Aether Noise";
-const CARD_VERSION = "1.0.3";
+const CARD_VERSION = "1.0.4";
 const CARD_DESCRIPTION =
-  "Procedural sleep soundscape station with 3-layer mixer, browser preview, and multi-room LIVE WAV fan-out.";
+  "Procedural sleep soundscape station with 4-trace visualizer, dynamic multi-sound mixer, browser preview, and multi-room LIVE WAV fan-out.";
 const CARD_PREFIX = "aether_noise";
 const STORAGE_PREFIX = "aether_noise_card";
 const INTEGRATION_DOMAIN = "aether_noise";
@@ -34,11 +34,12 @@ const DEFAULT_CONFIG = Object.freeze({
   title: "Aether Noise",
   show_header: true,
   haptics: true,
+  allow_layer_blending: false,
   default_speaker: "",
   show_visualizer: true,
   show_diagnostics: true,
   height_mode: "auto",
-  card_height: 620,
+  card_height: 680,
 });
 
 const EDITOR_SCHEMA = Object.freeze([
@@ -72,6 +73,11 @@ const EDITOR_SCHEMA = Object.freeze([
     type: "boolean",
   },
   {
+    key: "allow_layer_blending",
+    label: "Allow Multi-Sound Layer Blending (Masking & Nature)",
+    type: "boolean",
+  },
+  {
     key: "default_speaker",
     label: "Default Target Speaker",
     type: "entity",
@@ -93,14 +99,14 @@ const EDITOR_SCHEMA = Object.freeze([
     label: "Card Height Mode",
     type: "select",
     options: [
-      { value: "auto", label: "Auto (Full-Screen on Panel & Cast)" },
+      { value: "auto", label: "Auto (Grow with Sliders; Full-Screen on Panel & Cast)" },
       { value: "fullscreen", label: "Always Full-Screen Height" },
       { value: "fixed", label: "Always Fixed Height" },
     ],
   },
   {
     key: "card_height",
-    label: "Fixed Card Height",
+    label: "Base / Fixed Card Height",
     type: "range",
     min: 360,
     max: 860,
@@ -114,25 +120,33 @@ const USER_SCOPED_KEYS = Object.freeze(
 );
 
 const BASE_TYPE_CHOICES = Object.freeze([
+  { value: "none", label: "None", icon: "mdi:volume-off" },
   { value: "colored_noise", label: "Colored Noise", icon: "mdi:grain" },
   { value: "box_fan", label: "Box Fan", icon: "mdi:fan" },
-  { value: "noise_fan_blend", label: "Noise + Fan", icon: "mdi:air-filter" },
+  { value: "noise_fan_blend", label: "Noise + Fan", icon: "mdi:air-filter", blendShortcut: true },
 ]);
+
+const ACTIVE_NATURE_KEYS = Object.freeze(["ocean", "rain", "thunder", "wind"]);
 
 const NATURE_LAYER_CHOICES = Object.freeze([
   { value: "none", label: "None", icon: "mdi:volume-off" },
   { value: "ocean", label: "Ocean", icon: "mdi:waves" },
   { value: "rain", label: "Rain", icon: "mdi:weather-rainy" },
-  { value: "rain_thunder", label: "Rain + Thunder", icon: "mdi:weather-lightning-rainy" },
+  { value: "thunder", label: "Thunder", icon: "mdi:weather-lightning" },
   { value: "wind", label: "Wind", icon: "mdi:weather-windy" },
 ]);
 
 const SLEEP_FREQ_CHOICES = Object.freeze([
-  { value: "off", label: "Off" },
-  { value: "theta", label: "Theta (5.5 Hz)" },
-  { value: "delta", label: "Delta (2.5 Hz)" },
-  { value: "warm_drone", label: "Warm Drone" },
-  { value: "auto_fade_ramp", label: "45m Auto-Ramp" },
+  { value: "off", label: "None", icon: "mdi:volume-off" },
+  { value: "theta", label: "Theta 5.5 Hz", icon: "mdi:sine-wave" },
+  { value: "delta", label: "Delta 2.5 Hz", icon: "mdi:weather-night" },
+  { value: "warm_drone", label: "Warm Drone", icon: "mdi:circle-double" },
+  { value: "auto_fade_ramp", label: "45m Auto-Ramp", icon: "mdi:timer-sand" },
+]);
+
+const TELEMETRY_MODE_CHOICES = Object.freeze([
+  { value: "none", label: "None", icon: "mdi:volume-off" },
+  { value: "nightly", label: "Nightly Drift", icon: "mdi:weather-partly-cloudy" },
 ]);
 
 const DURATION_CHOICES = Object.freeze([
@@ -144,13 +158,23 @@ const DURATION_CHOICES = Object.freeze([
   { value: "480", label: "8 hours" },
 ]);
 
+const DEFAULT_NATURE_LEVELS = Object.freeze({
+  ocean: 35,
+  rain: 50,
+  thunder: 35,
+  wind: 35,
+});
+
 const DEFAULT_STATION_STATE = Object.freeze({
   status: "dormant",
   is_broadcasting: false,
   random_override_active: false,
   base_type: "colored_noise",
   warmth: 65,
+  fan_mix: 50,
   nature_layer: "ocean",
+  nature_layers: ["ocean"],
+  nature_levels: { ...DEFAULT_NATURE_LEVELS },
   nature_mix: 35,
   sleep_frequency: "off",
   frequency_level: 15,
@@ -170,7 +194,12 @@ const DEFAULT_STATION_STATE = Object.freeze({
   watchdog_reconnects: 0,
   last_error: null,
   telemetry_summary: {},
+  effective_params: {},
 });
+
+const RAINY_CONDITIONS = new Set(["rainy", "pouring", "hail", "snowy-rainy", "lightning-rainy"]);
+const STORMY_CONDITIONS = new Set(["lightning", "lightning-rainy", "exceptional"]);
+const WINDY_CONDITIONS = new Set(["windy", "windy-variant"]);
 
 /* -------------------------------------------------------------------------- */
 /* Utility Helpers                                                            */
@@ -188,6 +217,180 @@ function deepClone(value) {
     }
   }
   return JSON.parse(JSON.stringify(value));
+}
+
+function clampNum(val, low, high) {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return low;
+  return Math.min(high, Math.max(low, n));
+}
+
+function normalizeNatureKey(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "rain_thunder") return "thunder";
+  return s;
+}
+
+function getActiveNatureLayers(station) {
+  const st = station || DEFAULT_STATION_STATE;
+  if (Array.isArray(st.nature_layers)) {
+    const out = [];
+    for (const item of st.nature_layers) {
+      const k = normalizeNatureKey(item);
+      if (ACTIVE_NATURE_KEYS.includes(k) && !out.includes(k)) {
+        out.push(k);
+      }
+    }
+    return out;
+  }
+  const single = normalizeNatureKey(st.nature_layer);
+  return ACTIVE_NATURE_KEYS.includes(single) ? [single] : [];
+}
+
+function getNormalizedNatureLevels(station) {
+  const st = station || DEFAULT_STATION_STATE;
+  const baseMix = clampNum(st.nature_mix ?? 35, 0, 100);
+  const out = { ...DEFAULT_NATURE_LEVELS };
+  if (st.nature_levels && typeof st.nature_levels === "object") {
+    if (
+      st.nature_levels.rain_thunder !== undefined &&
+      st.nature_levels.thunder === undefined
+    ) {
+      out.thunder = clampNum(st.nature_levels.rain_thunder, 0, 100);
+    }
+    for (const k of ACTIVE_NATURE_KEYS) {
+      if (st.nature_levels[k] !== undefined && st.nature_levels[k] !== null) {
+        out[k] = clampNum(st.nature_levels[k], 0, 100);
+      }
+    }
+  } else {
+    for (const k of getActiveNatureLayers(st)) {
+      out[k] = baseMix;
+    }
+  }
+  return out;
+}
+
+function describeAlphaCharacter(alpha) {
+  const a = clampNum(alpha, 0, 2.2);
+  if (a < 0.45) return "White";
+  if (a < 0.85) return "White-Pink";
+  if (a < 1.3) return "Pink";
+  if (a < 1.7) return "Pink-Brown";
+  return "Brown";
+}
+
+function describeNatureTier(source, pct) {
+  const p = clampNum(pct, 0, 100);
+  if (p <= 0.4) return "Muted";
+  if (source === "ocean") {
+    if (p < 34) return "Gentle Swell";
+    if (p < 67) return "Rolling Surf";
+    return "Heavy Breakers";
+  }
+  if (source === "rain") {
+    if (p < 34) return "Light Patter";
+    if (p < 67) return "Steady Rain";
+    return "Driving Rain";
+  }
+  if (source === "thunder") {
+    if (p < 34) return "Far Horizon";
+    if (p < 67) return "Rolling Storm";
+    return "Overhead Roll";
+  }
+  if (source === "wind") {
+    if (p < 34) return "Soft Breeze";
+    if (p < 67) return "Brisk Gusts";
+    return "Heavy Gale";
+  }
+  return "Active";
+}
+
+function describeFanMixCharacter(fanMixPct) {
+  const p = clampNum(fanMixPct, 0, 100);
+  if (p <= 15) return "Mostly Noise";
+  if (p >= 85) return "Mostly Fan";
+  return `${Math.round(100 - p)}/${Math.round(p)} N/F`;
+}
+
+function computeLiveTelemetryPreview(station) {
+  const st = station || DEFAULT_STATION_STATE;
+  const seed = (Number(st.daily_seed) || 20261217) & 0x7fffffff;
+  const driftPct = clampNum(st.telemetry_drift ?? 40, 0, 100);
+  const driftScale = driftPct / 100;
+  const baseWarmth = clampNum(st.warmth ?? 65, 0, 100);
+  const activeLayers = getActiveNatureLayers(st);
+  const levels = getNormalizedNatureLevels(st);
+  const baseNatureMix =
+    activeLayers.length > 0
+      ? Math.max(...activeLayers.map((k) => levels[k]))
+      : 0;
+
+  const u1 = (((seed >> 3) & 0xffff) / 32767.5) - 1.0;
+  const u2 = (((seed >> 11) & 0xffff) / 32767.5) - 1.0;
+  const u3 = (((seed >> 17) & 0xffff) / 32767.5) - 1.0;
+
+  let warmthNudge = u1 * 6.0;
+  let natureNudge = u2 * 8.0;
+  const fanHzNudge = u3 * 4.0;
+  let oceanCycleNudge = u1 * 2.2;
+  const carrierHzNudge = u2 * 8.0;
+
+  const ts = st.telemetry_summary || {};
+  const indoorC = typeof ts.indoor_temp_c === "number" ? ts.indoor_temp_c : null;
+  const outdoorC = typeof ts.outdoor_temp_c === "number" ? ts.outdoor_temp_c : null;
+  if (indoorC !== null && outdoorC !== null) {
+    warmthNudge += clampNum((indoorC - outdoorC) * 0.65, -8.0, 12.0);
+  } else if (outdoorC !== null) {
+    warmthNudge += clampNum((16.0 - outdoorC) * 0.5, -8.0, 10.0);
+  }
+
+  const cond = String(ts.weather_condition || "").trim().toLowerCase();
+  if (STORMY_CONDITIONS.has(cond)) {
+    natureNudge += 12.0;
+    warmthNudge += 5.0;
+  } else if (RAINY_CONDITIONS.has(cond)) {
+    natureNudge += 9.0;
+    warmthNudge += 3.0;
+  } else if (WINDY_CONDITIONS.has(cond)) {
+    natureNudge += 6.0;
+    oceanCycleNudge -= 1.2;
+  }
+
+  if (typeof ts.wind_speed === "number" && Number.isFinite(ts.wind_speed)) {
+    oceanCycleNudge -= clampNum((ts.wind_speed - 12.0) * 0.08, -1.5, 2.0);
+  }
+  if (typeof ts.activity_score === "number" && Number.isFinite(ts.activity_score)) {
+    const centered = clampNum(ts.activity_score, 0.0, 1.0) - 0.35;
+    warmthNudge += centered * 11.0;
+    oceanCycleNudge += centered * 1.8;
+  }
+
+  const effWarmth = clampNum(baseWarmth + warmthNudge * driftScale, 0, 100);
+  const effNatureMix =
+    activeLayers.length > 0
+      ? clampNum(baseNatureMix + natureNudge * driftScale, 0, 100)
+      : 0;
+  const effAlpha = (effWarmth / 100) * 2.2;
+
+  return {
+    seed,
+    driftPct,
+    baseWarmth,
+    effWarmth,
+    warmthDelta: effWarmth - baseWarmth,
+    effAlpha,
+    baseNatureMix,
+    effNatureMix,
+    natureDelta: activeLayers.length > 0 ? effNatureMix - baseNatureMix : 0,
+    fanHzDelta: fanHzNudge * driftScale,
+    oceanCycleDelta: oceanCycleNudge * driftScale,
+    carrierHzDelta: carrierHzNudge * driftScale,
+    effCarrierHz: 124.0 + carrierHzNudge * driftScale,
+    u1,
+    u2,
+    u3,
+  };
 }
 
 function generateUniqueCardId() {
@@ -496,7 +699,13 @@ function ensureHaSelectorLoaded() {
   _haSelectorChunkPromise = (async () => {
     try {
       if (typeof window !== "undefined" && typeof window.loadCardHelpers === "function") {
-        await window.loadCardHelpers();
+        const helpers = await window.loadCardHelpers();
+        if (helpers && typeof helpers.createCardElement === "function") {
+          try {
+            const dummy = await helpers.createCardElement({ type: "entities", entities: [] });
+            await dummy?.constructor?.getConfigElement?.();
+          } catch (_) {}
+        }
       }
     } catch (_) {}
     if (customElements.get("ha-selector")) {
@@ -1128,6 +1337,10 @@ class AetherNoiseEditor extends HTMLElement {
   }
 
   _hasLiveHaSelectorHass() {
+    const HaSel = typeof customElements !== "undefined" ? customElements.get("ha-selector") : null;
+    if (HaSel && HaSel.isForgeSandboxShim === true) {
+      return Boolean(this.isConnected && this._hass && typeof this._hass === "object");
+    }
     return Boolean(
       this._isInsideHomeAssistantContext() &&
         this._hass &&
@@ -1183,7 +1396,7 @@ class AetherNoiseEditor extends HTMLElement {
       return;
     }
 
-    // Touch-safe native <select> fallback when <ha-selector> is absent (never <datalist> autofill)
+    // Touch-safe domain-filtered native <select> fallback when <ha-selector> is not yet upgraded
     const select = document.createElement("select");
     select.id = `ctrl-${field.key}`;
     select.dataset.key = field.key;
@@ -1380,13 +1593,21 @@ class AetherNoiseCard extends HTMLElement {
     this._editPreview = false;
     this._pickerPreviewMode = false;
     this._drawerOpen = false;
-    this._watchdogTipOpen = false;
+    this._activeInfoTopic = null;
+    this._activeInfoAnchor = null;
+    this._pctEditSpec = null;
     this._domBuilt = false;
     this._hapticsBound = false;
     this._lastSelectionHaptic = 0;
     this._pendingHaptics = new Map();
 
     this._station = deepClone(DEFAULT_STATION_STATE);
+    this._lastNonZeroBaseType = "colored_noise";
+    this._lastNonZeroFreqMode = "theta";
+    this._lastNonZeroDrift = 40;
+    this._lastActiveNatureSource = "ocean";
+    this._renderedNatureRowKey = "";
+
     this._globalAdminLock = null;
     this._globalAdminOnly = false;
     this._backendHydrated = false;
@@ -1636,14 +1857,19 @@ class AetherNoiseCard extends HTMLElement {
   }
 
   getCardSize() {
-    return Math.max(1, Math.round(this._getCardHeight() / 50));
+    const liveH =
+      this.isConnected && !this._pickerPreviewMode
+        ? this.getBoundingClientRect().height
+        : 0;
+    const h = liveH >= 180 ? liveH : this._getCardHeight();
+    return Math.max(1, Math.round(h / 50));
   }
 
   getGridOptions() {
     return {
       columns: 12,
       min_columns: 6,
-      rows: 8,
+      rows: 9,
       min_rows: 5,
     };
   }
@@ -1700,6 +1926,8 @@ class AetherNoiseCard extends HTMLElement {
     this._stopAnimationLoop();
     this._stopBrowserPreview();
     this._teardownBackendSubscription();
+    this._closeInfoPopover();
+    this._closePctEditor();
     this._pendingHaptics.clear();
     if (this._holdTimer) {
       clearTimeout(this._holdTimer);
@@ -1934,7 +2162,6 @@ class AetherNoiseCard extends HTMLElement {
       const resolvedUrl = resolveSignedEndpointUrl(rawUrl, this._hass);
       if (!resolvedUrl) return;
 
-      // Pre-fetch updated WAV clip into memory while existing audio keeps playing uninterrupted
       let nextPlayUrl = resolvedUrl;
       let nextBlobUrl = "";
       if (
@@ -1993,9 +2220,15 @@ class AetherNoiseCard extends HTMLElement {
 
       const alpha = p?.effective_params?.noise_alpha ?? "--";
       const warmth = p?.effective_params?.warmth ?? "--";
+      const activeNature = Array.isArray(p?.effective_params?.nature_layers)
+        ? p.effective_params.nature_layers
+        : [];
       const natureName =
-        NATURE_LAYER_CHOICES.find((c) => c.value === p?.effective_params?.nature_layer)?.label ||
-        "None";
+        activeNature.length > 1
+          ? `${activeNature.length} Nature Sounds`
+          : NATURE_LAYER_CHOICES.find(
+              (c) => c.value === normalizeNatureKey(p?.effective_params?.nature_layer)
+            )?.label || "None";
       const seedLabel = p?.seed ? `#${p.seed}` : "Auto";
       this._setNotice(
         `Preview · ${natureName} · Warmth ${warmth}% (α=${alpha}) · ${seedLabel}`,
@@ -2095,8 +2328,25 @@ class AetherNoiseCard extends HTMLElement {
         ...deepClone(payload.station),
       };
       for (const [k, v] of Object.entries(this._pendingMixerPatch)) {
-        nextStation[k] = v;
+        nextStation[k] = deepClone(v);
       }
+      nextStation.nature_layer = normalizeNatureKey(nextStation.nature_layer);
+      nextStation.nature_layers = getActiveNatureLayers(nextStation);
+      nextStation.nature_levels = getNormalizedNatureLevels(nextStation);
+
+      if (nextStation.base_type && nextStation.base_type !== "none") {
+        this._lastNonZeroBaseType = nextStation.base_type;
+      }
+      if (nextStation.sleep_frequency && nextStation.sleep_frequency !== "off") {
+        this._lastNonZeroFreqMode = nextStation.sleep_frequency;
+      }
+      if ((Number(nextStation.telemetry_drift) || 0) > 0) {
+        this._lastNonZeroDrift = Math.round(Number(nextStation.telemetry_drift) || 40);
+      }
+      if (nextStation.nature_layers.length > 0) {
+        this._lastActiveNatureSource = nextStation.nature_layers[0];
+      }
+
       this._station = nextStation;
       this._backendHydrated = true;
 
@@ -2128,6 +2378,9 @@ class AetherNoiseCard extends HTMLElement {
       }
 
       this._syncControlsFromStation();
+      if (this._activeInfoTopic) {
+        this._renderInfoPopoverContent(this._activeInfoTopic);
+      }
     }
   }
 
@@ -2137,6 +2390,12 @@ class AetherNoiseCard extends HTMLElement {
     if (!statusSt) return;
     const attrs = statusSt.attributes || {};
     const isBcast = statusSt.state === "broadcasting";
+    const normLayer = normalizeNatureKey(attrs.nature_layer || this._station.nature_layer);
+    const normLayers = Array.isArray(attrs.nature_layers)
+      ? attrs.nature_layers.map(normalizeNatureKey).filter((k) => ACTIVE_NATURE_KEYS.includes(k))
+      : ACTIVE_NATURE_KEYS.includes(normLayer)
+        ? [normLayer]
+        : [];
     this._station = {
       ...this._station,
       status: isBcast ? "broadcasting" : "dormant",
@@ -2148,7 +2407,8 @@ class AetherNoiseCard extends HTMLElement {
       buffer_seconds: isBcast ? this._station.buffer_seconds : 0,
       daily_seed: Number(attrs.seed) || this._station.daily_seed || 0,
       noise_alpha: Number(attrs.noise_alpha) || 1.43,
-      nature_layer: String(attrs.nature_layer || this._station.nature_layer),
+      nature_layer: normLayer,
+      nature_layers: normLayers,
     };
     if (!isBcast && this._statusNoticeAutoBroadcast) {
       this._setNotice("", "info", false);
@@ -2168,9 +2428,31 @@ class AetherNoiseCard extends HTMLElement {
       this._setNotice("Station controls are locked to Home Assistant Administrators.", "warning");
       return;
     }
-    Object.assign(this._pendingMixerPatch, patch);
-    Object.assign(this._station, patch);
+
+    const clonedPatch = deepClone(patch);
+    Object.assign(this._pendingMixerPatch, clonedPatch);
+    Object.assign(this._station, clonedPatch);
+    this._station.nature_layer = normalizeNatureKey(this._station.nature_layer);
+    this._station.nature_layers = getActiveNatureLayers(this._station);
+    this._station.nature_levels = getNormalizedNatureLevels(this._station);
+
+    if (this._station.base_type && this._station.base_type !== "none") {
+      this._lastNonZeroBaseType = this._station.base_type;
+    }
+    if (this._station.sleep_frequency && this._station.sleep_frequency !== "off") {
+      this._lastNonZeroFreqMode = this._station.sleep_frequency;
+    }
+    if ((Number(this._station.telemetry_drift) || 0) > 0) {
+      this._lastNonZeroDrift = Math.round(Number(this._station.telemetry_drift) || 40);
+    }
+    if (this._station.nature_layers.length > 0) {
+      this._lastActiveNatureSource = this._station.nature_layers[0];
+    }
+
     this._syncControlsFromStation();
+    if (this._activeInfoTopic) {
+      this._renderInfoPopoverContent(this._activeInfoTopic);
+    }
 
     if (this._mixerDebounceTimer) {
       clearTimeout(this._mixerDebounceTimer);
@@ -2182,7 +2464,7 @@ class AetherNoiseCard extends HTMLElement {
   }
 
   async _flushMixerPatch() {
-    const patch = { ...this._pendingMixerPatch };
+    const patch = deepClone(this._pendingMixerPatch);
     this._pendingMixerPatch = {};
     if (Object.keys(patch).length === 0) return;
     if (!this._hass || typeof this._hass.callWS !== "function") return;
@@ -2221,6 +2503,9 @@ class AetherNoiseCard extends HTMLElement {
         this._stopBrowserPreview();
       }
     }
+    if (action === "reroll_seed") {
+      this._triggerLayerHighlight(4);
+    }
     if (hapticKey) {
       this._expectHapticConfirmation(hapticKey);
     }
@@ -2238,6 +2523,7 @@ class AetherNoiseCard extends HTMLElement {
         this._confirmPendingHaptic(hapticKey, "success");
       }
       if (action === "reroll_seed" && res?.meta?.seed) {
+        this._triggerLayerHighlight(4);
         if (this._previewPlaying) {
           this._refreshActiveBrowserPreview();
         } else {
@@ -2381,13 +2667,23 @@ class AetherNoiseCard extends HTMLElement {
   _applyFullscreenHeight(viewport) {
     const fullHeight = this._isFullHeightActive();
     this.dataset.fullscreen = String(fullHeight);
+    const mode = this._config.height_mode || "auto";
+    const autoGrow = !fullHeight && !this._pickerPreviewMode && mode !== "fixed";
+    this.dataset.autoGrow = String(autoGrow);
     if (!viewport) return;
 
     if (!fullHeight) {
-      viewport.style.height = `${this._getCardHeight()}px`;
+      if (autoGrow) {
+        viewport.style.height = "auto";
+        viewport.style.minHeight = `${this._getCardHeight()}px`;
+      } else {
+        viewport.style.height = `${this._getCardHeight()}px`;
+        viewport.style.minHeight = "";
+      }
       return;
     }
 
+    viewport.style.minHeight = "";
     viewport.style.height = "";
 
     if (this.isConnected && typeof window !== "undefined" && window.innerHeight > 0) {
@@ -2406,9 +2702,11 @@ class AetherNoiseCard extends HTMLElement {
     this._stopBrowserPreview();
     this._teardownBackendSubscription();
     this.dataset.fullscreen = "false";
+    this.dataset.autoGrow = "false";
     const viewport = this.shadowRoot.querySelector('[data-role="viewport"]');
     if (viewport) {
       viewport.style.height = "180px";
+      viewport.style.minHeight = "";
     }
     const pickerTitle = this.shadowRoot.querySelector('[data-role="picker-title"]');
     if (pickerTitle) {
@@ -2511,12 +2809,14 @@ class AetherNoiseCard extends HTMLElement {
           --an-layer-1: #0288d1;
           --an-layer-2: #00897b;
           --an-layer-3: #8e24aa;
+          --an-layer-4: #ef6c00;
           font-family: var(--ha-font-family-body, var(--paper-font-body1_-_font-family, Roboto, Noto, system-ui, -apple-system, sans-serif));
         }
         :host([data-dark="true"]) {
           --an-layer-1: #29b6f6;
           --an-layer-2: #00e676;
           --an-layer-3: #e040fb;
+          --an-layer-4: #ffb300;
         }
         [hidden] {
           display: none !important;
@@ -2553,7 +2853,7 @@ class AetherNoiseCard extends HTMLElement {
         .viewport {
           position: relative;
           width: 100%;
-          height: 620px;
+          min-height: 680px;
           display: flex;
           flex-direction: column;
           overflow: hidden;
@@ -2607,6 +2907,7 @@ class AetherNoiseCard extends HTMLElement {
           font-weight: 600;
         }
         .console-shell {
+          position: relative;
           flex: 1;
           min-height: 0;
           min-width: 0;
@@ -2616,14 +2917,15 @@ class AetherNoiseCard extends HTMLElement {
         .header-bar {
           display: flex;
           align-items: center;
-          justify-content: space-between;
+          justify-content: flex-start;
           gap: 8px;
-          padding: 10px 52px 6px 14px;
+          padding: 10px 52px 4px 14px;
           min-width: 0;
         }
         .title-group {
           display: flex;
           align-items: center;
+          flex-wrap: wrap;
           gap: 8px;
           min-width: 0;
         }
@@ -2638,12 +2940,13 @@ class AetherNoiseCard extends HTMLElement {
           overflow: hidden;
           text-overflow: ellipsis;
           white-space: nowrap;
+          max-width: 100%;
         }
         .status-pill {
           display: inline-flex;
           align-items: center;
           gap: 6px;
-          padding: 3px 9px;
+          padding: 2.5px 9px;
           border-radius: 999px;
           font-size: 11px;
           font-weight: 600;
@@ -2669,43 +2972,24 @@ class AetherNoiseCard extends HTMLElement {
           border-radius: 50%;
           background: currentColor;
         }
-        .visualizer-wrap {
-          position: relative;
-          height: 66px;
-          margin: 0 14px 6px;
-          border-radius: 10px;
-          overflow: hidden;
-          border: 1px solid var(--an-border);
-          background: var(--an-surface);
-          flex-shrink: 0;
-        }
-        .visualizer-wrap canvas {
-          display: block;
-          width: 100%;
-          height: 100%;
-        }
-        .visualizer-legend {
-          position: absolute;
-          top: 5px;
-          inset-inline-start: 8px;
-          display: inline-flex;
+        .legend-bar {
+          display: flex;
           align-items: center;
-          gap: 8px;
-          padding: 2px 7px;
-          border-radius: 999px;
-          background: color-mix(in srgb, var(--an-bg) 78%, transparent);
-          border: 1px solid color-mix(in srgb, var(--an-border) 65%, transparent);
-          font-size: 9.5px;
+          flex-wrap: wrap;
+          gap: 10px;
+          padding: 0 14px 5px;
+          font-size: 10.5px;
           font-weight: 600;
           letter-spacing: 0.02em;
-          color: var(--an-text);
-          pointer-events: none;
+          color: var(--an-muted);
           user-select: none;
+          flex-shrink: 0;
         }
         .legend-chip {
           display: inline-flex;
           align-items: center;
           gap: 4px;
+          color: var(--an-text);
           transition: opacity 0.18s ease;
         }
         .legend-chip[data-muted="true"] {
@@ -2729,13 +3013,32 @@ class AetherNoiseCard extends HTMLElement {
           background: var(--an-layer-3);
           box-shadow: 0 0 6px color-mix(in srgb, var(--an-layer-3) 60%, transparent);
         }
+        .legend-dot[data-layer="4"] {
+          background: var(--an-layer-4);
+          box-shadow: 0 0 6px color-mix(in srgb, var(--an-layer-4) 60%, transparent);
+        }
+        .visualizer-wrap {
+          position: relative;
+          height: 60px;
+          margin: 0 14px 6px;
+          border-radius: 10px;
+          overflow: hidden;
+          border: 1px solid var(--an-border);
+          background: var(--an-surface);
+          flex-shrink: 0;
+        }
+        .visualizer-wrap canvas {
+          display: block;
+          width: 100%;
+          height: 100%;
+        }
         .subwave-bar {
           position: relative;
           display: flex;
           align-items: center;
           justify-content: space-between;
           gap: 8px;
-          padding: 0 14px 7px;
+          padding: 0 14px 6px;
           min-width: 0;
           flex-shrink: 0;
         }
@@ -2752,7 +3055,7 @@ class AetherNoiseCard extends HTMLElement {
           align-items: center;
           justify-content: center;
           width: 32px;
-          height: 30px;
+          height: 29px;
           border-radius: 8px;
           border: 1px solid var(--an-border);
           background: var(--an-surface);
@@ -2798,69 +3101,46 @@ class AetherNoiseCard extends HTMLElement {
         .inline-notice[data-tone="success"] {
           color: var(--an-success);
         }
-        .watchdog-pill {
+        .watchdog-pill,
+        .info-pill {
           appearance: none;
           display: inline-flex;
           align-items: center;
-          gap: 5px;
-          padding: 4px 9px;
+          gap: 4px;
+          padding: 3px 8px;
           border-radius: 999px;
-          border: 1px solid var(--an-border);
-          background: color-mix(in srgb, var(--an-primary) 11%, var(--an-bg));
+          border: 1px solid color-mix(in srgb, var(--layer-accent, var(--an-primary)) 34%, var(--an-border));
+          background: color-mix(in srgb, var(--layer-accent, var(--an-primary)) 13%, var(--an-bg));
           color: var(--an-text);
-          font-size: 11.5px;
+          font-size: 11px;
           font-weight: 600;
+          font-variant-numeric: tabular-nums;
           cursor: pointer;
           white-space: nowrap;
           flex-shrink: 0;
           transition: background-color 0.15s ease, border-color 0.15s ease;
         }
+        .watchdog-pill {
+          padding: 3.5px 9px;
+          font-size: 11.5px;
+          border-color: var(--an-border);
+          background: color-mix(in srgb, var(--an-primary) 11%, var(--an-bg));
+        }
         .watchdog-pill ha-icon {
           --mdc-icon-size: 14px;
           color: var(--an-primary);
         }
-        .watchdog-pill .tip-hint-icon {
-          --mdc-icon-size: 13px;
+        .watchdog-pill .tip-hint-icon,
+        .info-pill .tip-hint-icon {
+          --mdc-icon-size: 12.5px;
           color: var(--an-muted);
         }
         .watchdog-pill:hover,
-        .watchdog-pill[aria-expanded="true"] {
-          border-color: var(--an-primary);
-          background: color-mix(in srgb, var(--an-primary) 18%, var(--an-bg));
-        }
-        .watchdog-tip-popover {
-          position: absolute;
-          top: calc(100% - 2px);
-          inset-inline-end: 14px;
-          z-index: 8;
-          width: min(300px, calc(100% - 28px));
-          padding: 10px 12px;
-          border-radius: 10px;
-          background: var(--an-bg);
-          border: 1px solid var(--an-border);
-          box-shadow: 0 6px 20px rgba(0, 0, 0, 0.18);
-          font-size: 11.5px;
-          line-height: 1.45;
-          color: var(--an-text);
-          box-sizing: border-box;
-        }
-        .watchdog-tip-title {
-          display: flex;
-          align-items: center;
-          justify-content: space-between;
-          gap: 6px;
-          font-weight: 600;
-          margin-bottom: 4px;
-          color: var(--an-text);
-        }
-        .watchdog-tip-body {
-          color: var(--an-muted);
-          display: flex;
-          flex-direction: column;
-          gap: 4px;
-        }
-        .watchdog-tip-body strong {
-          color: var(--an-text);
+        .watchdog-pill[aria-expanded="true"],
+        .info-pill:hover,
+        .info-pill[aria-expanded="true"] {
+          border-color: var(--layer-accent, var(--an-primary));
+          background: color-mix(in srgb, var(--layer-accent, var(--an-primary)) 21%, var(--an-bg));
         }
         .console-scroll {
           flex: 1;
@@ -2871,7 +3151,10 @@ class AetherNoiseCard extends HTMLElement {
           padding: 0 14px 10px;
           display: flex;
           flex-direction: column;
-          gap: 8px;
+          gap: 7px;
+        }
+        :host([data-auto-grow="true"]) .console-scroll {
+          overflow-y: visible;
         }
         .section-card {
           background: var(--an-surface);
@@ -2890,6 +3173,13 @@ class AetherNoiseCard extends HTMLElement {
           gap: 8px;
           min-width: 0;
         }
+        .section-header-left {
+          display: flex;
+          align-items: center;
+          flex-wrap: wrap;
+          gap: 6px;
+          min-width: 0;
+        }
         .section-label {
           display: inline-flex;
           align-items: center;
@@ -2904,14 +3194,14 @@ class AetherNoiseCard extends HTMLElement {
           --layer-accent: var(--an-primary);
           display: flex;
           flex-direction: column;
-          gap: 6px;
+          gap: 5px;
           padding-inline-start: 8px;
           border-inline-start: 3px solid var(--layer-accent);
           border-radius: 2px;
           min-width: 0;
         }
         .layer-block + .layer-block {
-          margin-top: 4px;
+          margin-top: 3px;
           padding-top: 6px;
           border-top: 1px solid color-mix(in srgb, var(--an-border) 55%, transparent);
         }
@@ -2924,6 +3214,9 @@ class AetherNoiseCard extends HTMLElement {
         .layer-block[data-layer="3"] {
           --layer-accent: var(--an-layer-3);
         }
+        .layer-block[data-layer="4"] {
+          --layer-accent: var(--an-layer-4);
+        }
         .layer-swatch {
           width: 8px;
           height: 8px;
@@ -2934,7 +3227,7 @@ class AetherNoiseCard extends HTMLElement {
         }
         .metric-pill {
           font-variant-numeric: tabular-nums;
-          font-size: 11.5px;
+          font-size: 11px;
           font-weight: 600;
           padding: 2px 7px;
           border-radius: 999px;
@@ -2942,6 +3235,45 @@ class AetherNoiseCard extends HTMLElement {
           border: 1px solid color-mix(in srgb, var(--layer-accent, var(--an-primary)) 34%, transparent);
           color: var(--an-text);
           white-space: nowrap;
+        }
+        button.editable-pct-pill {
+          appearance: none;
+          display: inline-flex;
+          align-items: center;
+          gap: 3px;
+          cursor: pointer;
+          font-family: inherit;
+          transition: background-color 0.15s ease, border-color 0.15s ease, transform 0.1s ease;
+        }
+        button.editable-pct-pill:hover {
+          border-color: var(--layer-accent, var(--an-primary));
+          background: color-mix(in srgb, var(--layer-accent, var(--an-primary)) 24%, var(--an-bg));
+        }
+        button.editable-pct-pill:disabled {
+          opacity: 0.5;
+          cursor: not-allowed;
+        }
+        button.telemetry-nudge-pill {
+          appearance: none;
+          display: inline-flex;
+          align-items: center;
+          gap: 3px;
+          padding: 2px 7px;
+          border-radius: 999px;
+          font-family: inherit;
+          font-variant-numeric: tabular-nums;
+          font-size: 10.5px;
+          font-weight: 600;
+          background: color-mix(in srgb, var(--an-layer-4) 16%, var(--an-bg));
+          border: 1px solid color-mix(in srgb, var(--an-layer-4) 45%, transparent);
+          color: var(--an-layer-4);
+          cursor: pointer;
+          white-space: nowrap;
+          transition: background-color 0.15s ease, border-color 0.15s ease;
+        }
+        button.telemetry-nudge-pill:hover {
+          border-color: var(--an-layer-4);
+          background: color-mix(in srgb, var(--an-layer-4) 24%, var(--an-bg));
         }
         .metric-pill[data-tone="random"] {
           background: color-mix(in srgb, var(--an-warning) 16%, var(--an-bg));
@@ -2958,19 +3290,19 @@ class AetherNoiseCard extends HTMLElement {
           appearance: none;
           display: inline-flex;
           align-items: center;
-          gap: 5px;
+          gap: 4px;
           border: 1px solid var(--an-border);
           background: var(--an-bg);
           color: var(--an-text);
           border-radius: 999px;
-          padding: 4px 9px;
-          font-size: 11.5px;
+          padding: 3.5px 8.5px;
+          font-size: 11px;
           font-weight: 500;
           cursor: pointer;
           transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
         }
         .choice-btn ha-icon {
-          --mdc-icon-size: 14px;
+          --mdc-icon-size: 13.5px;
         }
         .choice-btn[aria-pressed="true"] {
           background: color-mix(in srgb, var(--layer-accent, var(--an-primary)) 22%, var(--an-bg));
@@ -2982,15 +3314,36 @@ class AetherNoiseCard extends HTMLElement {
         .choice-btn[aria-pressed="true"] ha-icon {
           color: var(--layer-accent, var(--an-primary));
         }
+        .nature-sliders-stack {
+          display: flex;
+          flex-direction: column;
+          gap: 5px;
+          min-width: 0;
+        }
         .slider-row {
           display: grid;
-          grid-template-columns: minmax(76px, auto) 1fr auto;
+          grid-template-columns: minmax(66px, auto) 1fr auto;
           align-items: center;
-          gap: 8px;
+          gap: 7px;
+          min-width: 0;
+        }
+        .slider-row.with-trailing-action {
+          grid-template-columns: minmax(66px, auto) 1fr auto auto;
+        }
+        .slider-row[data-muted="true"] input[type="range"] {
+          opacity: 0.42;
+        }
+        .slider-row[data-muted="true"] .slider-label {
+          color: var(--an-muted);
+        }
+        .slider-label-cluster {
+          display: inline-flex;
+          align-items: center;
+          gap: 5px;
           min-width: 0;
         }
         .slider-label {
-          font-size: 12px;
+          font-size: 11.5px;
           font-weight: 500;
           color: var(--an-text);
           white-space: nowrap;
@@ -3036,8 +3389,8 @@ class AetherNoiseCard extends HTMLElement {
           justify-content: center;
           gap: 6px;
           border-radius: 8px;
-          padding: 6px 11px;
-          min-height: 32px;
+          padding: 5px 10px;
+          min-height: 30px;
           font-size: 12px;
           font-weight: 600;
           cursor: pointer;
@@ -3045,15 +3398,19 @@ class AetherNoiseCard extends HTMLElement {
           transition: opacity 0.15s ease, background-color 0.15s ease, border-color 0.15s ease;
         }
         .icon-btn {
-          padding: 6px 9px;
+          padding: 4px 8px;
+          min-height: 27px;
           background: var(--an-bg);
           border-color: var(--an-border);
           color: var(--an-text);
         }
+        .icon-btn ha-icon {
+          --mdc-icon-size: 16px;
+        }
         .icon-btn:hover,
         .btn-secondary:hover {
-          border-color: var(--an-primary);
-          color: var(--an-primary);
+          border-color: var(--layer-accent, var(--an-primary));
+          color: var(--layer-accent, var(--an-primary));
         }
         .btn-primary {
           background: var(--an-primary);
@@ -3139,10 +3496,152 @@ class AetherNoiseCard extends HTMLElement {
           font-size: 11px;
           color: var(--an-muted);
         }
+        /* Floating Info & Manual % Edit Popovers */
+        .floating-popover {
+          position: absolute;
+          z-index: 9;
+          width: min(330px, calc(100% - 24px));
+          max-height: calc(100% - 24px);
+          overflow-y: auto;
+          padding: 10px 12px;
+          border-radius: 10px;
+          background: var(--an-bg);
+          border: 1px solid var(--an-border);
+          box-shadow: 0 8px 26px rgba(0, 0, 0, 0.24);
+          font-size: 11.5px;
+          line-height: 1.45;
+          color: var(--an-text);
+          box-sizing: border-box;
+        }
+        .popover-header {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          font-weight: 600;
+          font-size: 12px;
+          margin-bottom: 6px;
+          color: var(--an-text);
+        }
+        .popover-close-btn {
+          appearance: none;
+          border: 1px solid var(--an-border);
+          background: var(--an-surface);
+          color: var(--an-muted);
+          width: 24px;
+          height: 24px;
+          border-radius: 6px;
+          padding: 0;
+          cursor: pointer;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          flex-shrink: 0;
+        }
+        .popover-close-btn ha-icon {
+          --mdc-icon-size: 14px;
+        }
+        .popover-close-btn:hover {
+          color: var(--an-text);
+          border-color: var(--an-primary);
+        }
+        .popover-body {
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          color: var(--an-muted);
+        }
+        .popover-item {
+          display: flex;
+          flex-direction: column;
+          gap: 1.5px;
+        }
+        .popover-item-title {
+          font-weight: 600;
+          color: var(--an-text);
+        }
+        .pct-edit-popover {
+          position: absolute;
+          z-index: 9;
+          display: flex;
+          flex-direction: column;
+          gap: 6px;
+          padding: 8px 10px;
+          border-radius: 10px;
+          background: var(--an-bg);
+          border: 1px solid var(--an-border);
+          box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+          box-sizing: border-box;
+          min-width: 196px;
+          max-width: calc(100% - 24px);
+        }
+        .pct-edit-title {
+          font-size: 11px;
+          font-weight: 600;
+          color: var(--an-muted);
+        }
+        .pct-edit-controls {
+          display: flex;
+          align-items: center;
+          gap: 6px;
+        }
+        .pct-edit-input {
+          width: 78px;
+          box-sizing: border-box;
+          padding: 5px 7px;
+          border-radius: 7px;
+          border: 1px solid var(--an-border);
+          background: var(--an-surface);
+          color: var(--an-text);
+          font-size: 12.5px;
+          font-weight: 600;
+          font-variant-numeric: tabular-nums;
+          outline: none;
+        }
+        .pct-edit-input:focus {
+          border-color: var(--an-primary);
+        }
+        .pct-edit-unit {
+          font-size: 12px;
+          font-weight: 600;
+          color: var(--an-muted);
+        }
+        .pct-action-btn {
+          appearance: none;
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 28px;
+          height: 28px;
+          padding: 0;
+          border-radius: 7px;
+          border: 1px solid var(--an-border);
+          background: var(--an-surface);
+          color: var(--an-text);
+          cursor: pointer;
+          flex-shrink: 0;
+        }
+        .pct-action-btn ha-icon {
+          --mdc-icon-size: 15px;
+        }
+        .pct-action-btn.save {
+          background: var(--an-primary);
+          border-color: var(--an-primary);
+          color: var(--an-on-primary);
+        }
+        .pct-action-btn:hover {
+          border-color: var(--an-primary);
+        }
         .choice-btn:focus-visible,
         .icon-btn:focus-visible,
         .preview-btn:focus-visible,
         .watchdog-pill:focus-visible,
+        .info-pill:focus-visible,
+        button.editable-pct-pill:focus-visible,
+        button.telemetry-nudge-pill:focus-visible,
+        .popover-close-btn:focus-visible,
+        .pct-action-btn:focus-visible,
+        .pct-edit-input:focus-visible,
         .btn-primary:focus-visible,
         .btn-secondary:focus-visible,
         .btn-danger:focus-visible,
@@ -3157,7 +3656,7 @@ class AetherNoiseCard extends HTMLElement {
         }
         .settings-gear-btn {
           position: absolute;
-          top: 10px;
+          top: 8px;
           inset-inline-end: 12px;
           z-index: 5;
           width: 34px;
@@ -3273,10 +3772,11 @@ class AetherNoiseCard extends HTMLElement {
         <div class="viewport" data-role="viewport">
           <div class="picker-preview" data-role="picker-preview" aria-hidden="true">
             <svg viewBox="0 0 400 180" preserveAspectRatio="none">
-              <path d="M0,118 C68,90 132,138 200,110 C268,84 332,132 400,104 L400,180 L0,180 Z" fill="var(--an-layer-1)" opacity="0.18"/>
-              <path d="M0,118 C68,90 132,138 200,110 C268,84 332,132 400,104" fill="none" stroke="var(--an-layer-1)" stroke-width="2.5" opacity="0.85"/>
-              <path d="M0,96 C58,64 118,122 192,86 C264,52 336,114 400,82" fill="none" stroke="var(--an-layer-2)" stroke-width="2.4" opacity="0.85"/>
-              <path d="M18,58 Q98,36 184,58 T382,54" fill="none" stroke="var(--an-layer-3)" stroke-width="2.2" opacity="0.8"/>
+              <path d="M0,126 C68,100 132,144 200,118 C268,92 332,138 400,112 L400,180 L0,180 Z" fill="var(--an-layer-1)" opacity="0.18"/>
+              <path d="M0,126 C68,100 132,144 200,118 C268,92 332,138 400,112" fill="none" stroke="var(--an-layer-1)" stroke-width="2.5" opacity="0.86"/>
+              <path d="M0,98 C58,66 118,124 192,88 C264,54 336,116 400,84" fill="none" stroke="var(--an-layer-2)" stroke-width="2.4" opacity="0.86"/>
+              <path d="M0,74 C82,58 164,90 248,68 C316,52 358,82 400,66" fill="none" stroke="var(--an-layer-4)" stroke-width="1.9" stroke-dasharray="5 4" opacity="0.8"/>
+              <path d="M18,46 Q98,26 184,48 T382,42" fill="none" stroke="var(--an-layer-3)" stroke-width="2.2" opacity="0.82"/>
             </svg>
             <div class="picker-badge" data-role="picker-title">Aether Noise</div>
           </div>
@@ -3286,29 +3786,34 @@ class AetherNoiseCard extends HTMLElement {
               <div class="title-group">
                 <ha-icon class="station-icon" icon="mdi:waveform" aria-hidden="true"></ha-icon>
                 <span class="title-text" data-role="title-text"></span>
-              </div>
-              <div class="status-pill" data-role="status-pill" data-status="dormant">
-                <span class="status-dot"></span>
-                <span data-role="status-label">Dormant</span>
+                <div class="status-pill" data-role="status-pill" data-status="dormant">
+                  <span class="status-dot"></span>
+                  <span data-role="status-label">Dormant (0% DSP)</span>
+                </div>
               </div>
             </header>
 
+            <div class="legend-bar" data-role="legend-bar" aria-label="Waveform Layer Legend">
+              <span class="legend-chip" data-role="legend-layer-1">
+                <span class="legend-dot" data-layer="1"></span>
+                <span>1·Masking</span>
+              </span>
+              <span class="legend-chip" data-role="legend-layer-2">
+                <span class="legend-dot" data-layer="2"></span>
+                <span>2·Nature</span>
+              </span>
+              <span class="legend-chip" data-role="legend-layer-3">
+                <span class="legend-dot" data-layer="3"></span>
+                <span>3·Freq</span>
+              </span>
+              <span class="legend-chip" data-role="legend-layer-4">
+                <span class="legend-dot" data-layer="4"></span>
+                <span>4·Telemetry</span>
+              </span>
+            </div>
+
             <div class="visualizer-wrap" data-role="visualizer-wrap">
               <canvas data-role="canvas"></canvas>
-              <div class="visualizer-legend" aria-hidden="true">
-                <span class="legend-chip" data-role="legend-layer-1">
-                  <span class="legend-dot" data-layer="1"></span>
-                  <span>1·Bed</span>
-                </span>
-                <span class="legend-chip" data-role="legend-layer-2">
-                  <span class="legend-dot" data-layer="2"></span>
-                  <span>2·Nature</span>
-                </span>
-                <span class="legend-chip" data-role="legend-layer-3">
-                  <span class="legend-dot" data-layer="3"></span>
-                  <span>3·Freq</span>
-                </span>
-              </div>
             </div>
 
             <div class="subwave-bar" data-role="subwave-bar">
@@ -3345,69 +3850,179 @@ class AetherNoiseCard extends HTMLElement {
                 <span data-role="watchdog-badge">Strict</span>
                 <ha-icon class="tip-hint-icon" icon="mdi:information-outline" aria-hidden="true"></ha-icon>
               </button>
-
-              <div
-                class="watchdog-tip-popover"
-                data-role="watchdog-tip"
-                role="region"
-                aria-label="Stream Watchdog Explanation"
-                hidden
-              >
-                <div class="watchdog-tip-title">
-                  <span>Stream Watchdog (<span data-role="watchdog-tip-mode">Strict</span>)</span>
-                </div>
-                <div class="watchdog-tip-body">
-                  <span>Monitors active local LAN speaker streams and silently reconnects dropped Wi-Fi or Cast sessions.</span>
-                  <span><strong>Strict:</strong> Recovers unexpected drops while letting voice ("Hey Google, stop") or physical stop end playback cleanly.</span>
-                  <span><strong>Aggressive:</strong> Always restarts playback after any drop or external stop until stopped in Home Assistant.</span>
-                </div>
-              </div>
             </div>
 
             <div class="console-scroll">
-              <section class="section-card" aria-label="Three Layer Sleep Mixer">
+              <section class="section-card" aria-label="Four Section Sleep Mixer">
+                <!-- 1. MASKING -->
                 <div class="layer-block" data-layer="1">
-                  <div class="row-between">
+                  <div class="section-header-left">
                     <span class="section-label">
                       <span class="layer-swatch" aria-hidden="true"></span>
-                      <span>1. Masking Bed</span>
+                      <span>1. Masking</span>
                     </span>
-                    <span class="metric-pill" data-role="warmth-badge">65%</span>
+                    <button
+                      type="button"
+                      class="metric-pill editable-pct-pill"
+                      data-role="warmth-badge"
+                      data-haptic="light"
+                      title="Click to enter exact Masking Warmth %"
+                      aria-label="Edit Masking Warmth percentage"
+                    >65%</button>
+                    <button
+                      type="button"
+                      class="telemetry-nudge-pill"
+                      data-role="warmth-nudge-pill"
+                      data-haptic="light"
+                      hidden
+                    ></button>
                   </div>
                   <div class="pill-group" data-role="base-type-pills"></div>
-                  <div class="slider-row">
+                  <div class="slider-row" data-role="warmth-slider-row">
                     <label class="slider-label" for="an-warmth">Warmth</label>
-                    <input id="an-warmth" type="range" min="0" max="100" step="1" data-role="warmth-slider" aria-label="Warmth" />
-                    <span class="metric-pill" data-role="alpha-badge">α 1.43</span>
+                    <input id="an-warmth" type="range" min="0" max="100" step="1" data-role="warmth-slider" aria-label="Masking Warmth" />
+                    <button
+                      type="button"
+                      class="info-pill"
+                      data-role="alpha-pill"
+                      data-haptic="light"
+                      aria-expanded="false"
+                      title="Noise Color & Spectral Slope (α) — Click for benefits and sleeper fit guide"
+                      aria-label="Masking Warmth and Noise Color Explanation"
+                    >
+                      <span data-role="alpha-badge">α 1.43 · Pink-Brown</span>
+                      <ha-icon class="tip-hint-icon" icon="mdi:information-outline" aria-hidden="true"></ha-icon>
+                    </button>
+                  </div>
+                  <div class="slider-row" data-role="fan-mix-row" hidden>
+                    <span class="slider-label-cluster">
+                      <label class="slider-label" for="an-fan-mix">Fan Mix</label>
+                      <button
+                        type="button"
+                        class="metric-pill editable-pct-pill"
+                        data-role="fan-mix-pct-pill"
+                        data-haptic="light"
+                        title="Click to enter exact Fan Mix %"
+                        aria-label="Edit Fan Mix percentage"
+                      >50%</button>
+                    </span>
+                    <input id="an-fan-mix" type="range" min="0" max="100" step="1" data-role="fan-mix-slider" aria-label="Colored Noise to Box Fan Balance" />
+                    <button
+                      type="button"
+                      class="info-pill"
+                      data-role="fan-mix-info-pill"
+                      data-haptic="light"
+                      aria-expanded="false"
+                      title="Equal-power Colored Noise vs. Box Fan motor/blade balance — Click for details"
+                      aria-label="Fan Mix Balance Explanation"
+                    >
+                      <span data-role="fan-mix-badge">50/50 N/F</span>
+                      <ha-icon class="tip-hint-icon" icon="mdi:information-outline" aria-hidden="true"></ha-icon>
+                    </button>
                   </div>
                 </div>
 
+                <!-- 2. ORGANIC NATURE -->
                 <div class="layer-block" data-layer="2">
-                  <div class="row-between">
+                  <div class="section-header-left">
                     <span class="section-label">
                       <span class="layer-swatch" aria-hidden="true"></span>
                       <span>2. Organic Nature</span>
                     </span>
-                    <span class="metric-pill" data-role="nature-badge">35%</span>
+                    <button
+                      type="button"
+                      class="metric-pill editable-pct-pill"
+                      data-role="nature-badge"
+                      data-haptic="light"
+                      title="Click to enter exact Organic Nature %"
+                      aria-label="Edit Organic Nature percentage"
+                    >35%</button>
+                    <button
+                      type="button"
+                      class="telemetry-nudge-pill"
+                      data-role="nature-nudge-pill"
+                      data-haptic="light"
+                      hidden
+                    ></button>
                   </div>
                   <div class="pill-group" data-role="nature-pills"></div>
-                  <div class="slider-row">
-                    <label class="slider-label" for="an-nature-mix">Nature Mix</label>
-                    <input id="an-nature-mix" type="range" min="0" max="100" step="1" data-role="nature-slider" aria-label="Nature Mix" />
-                    <span class="metric-pill" data-role="nature-layer-badge">Ocean</span>
+                  <div class="nature-sliders-stack" data-role="nature-sliders-wrap"></div>
+                </div>
+
+                <!-- 3. MONAURAL FREQUENCY (25% CAP) -->
+                <div class="layer-block" data-layer="3">
+                  <div class="section-header-left">
+                    <span class="section-label">
+                      <span class="layer-swatch" aria-hidden="true"></span>
+                      <span>3. Monaural Frequency (25% Cap)</span>
+                    </span>
+                    <button
+                      type="button"
+                      class="metric-pill editable-pct-pill"
+                      data-role="freq-badge"
+                      data-haptic="light"
+                      title="Click to enter exact Monaural Frequency Level % (0–25%)"
+                      aria-label="Edit Monaural Frequency Level percentage"
+                    >0.0%</button>
+                    <button
+                      type="button"
+                      class="telemetry-nudge-pill"
+                      data-role="freq-nudge-pill"
+                      data-haptic="light"
+                      hidden
+                    ></button>
+                  </div>
+                  <div class="pill-group" data-role="freq-pills"></div>
+                  <div class="slider-row" data-role="freq-slider-row">
+                    <label class="slider-label" for="an-freq-level">Level</label>
+                    <input id="an-freq-level" type="range" min="0" max="25" step="0.5" data-role="freq-slider" aria-label="Monaural Frequency Level" />
+                    <button
+                      type="button"
+                      class="info-pill"
+                      data-role="freq-info-pill"
+                      data-haptic="light"
+                      aria-expanded="false"
+                      title="Monaural Sleep Entrainment & 25% Safety Cap — Click for benefits and sleeper fit guide"
+                      aria-label="Monaural Sleep Frequency Explanation"
+                    >
+                      <span data-role="freq-mode-badge">Muted · Max 25%</span>
+                      <ha-icon class="tip-hint-icon" icon="mdi:information-outline" aria-hidden="true"></ha-icon>
+                    </button>
                   </div>
                 </div>
 
-                <div class="layer-block" data-layer="3">
-                  <div class="row-between">
-                    <label class="section-label" for="an-sleep-freq">
+                <!-- 4. TELEMETRY DRIFT -->
+                <div class="layer-block" data-layer="4">
+                  <div class="section-header-left">
+                    <span class="section-label">
                       <span class="layer-swatch" aria-hidden="true"></span>
-                      <span>3. Monaural Frequency (25% Cap)</span>
-                    </label>
-                    <span class="metric-pill" data-role="freq-badge">15.0%</span>
+                      <span>4. Telemetry Drift</span>
+                    </span>
+                    <button
+                      type="button"
+                      class="metric-pill editable-pct-pill"
+                      data-role="drift-badge"
+                      data-haptic="light"
+                      title="Click to enter exact Telemetry Drift %"
+                      aria-label="Edit Telemetry Drift percentage"
+                    >40%</button>
                   </div>
-                  <div class="speaker-grid">
-                    <select id="an-sleep-freq" class="compact-select" data-role="freq-select" aria-label="Monaural Sleep Frequency"></select>
+                  <div class="pill-group" data-role="telemetry-pills"></div>
+                  <div class="slider-row with-trailing-action" data-role="drift-slider-row">
+                    <label class="slider-label" for="an-drift">Drift</label>
+                    <input id="an-drift" type="range" min="0" max="100" step="1" data-role="drift-slider" aria-label="Telemetry Drift" />
+                    <button
+                      type="button"
+                      class="info-pill"
+                      data-role="drift-info-pill"
+                      data-haptic="light"
+                      aria-expanded="false"
+                      title="Nightly Telemetry & Seed Micro-Drift — Click to see tonight's additive nudges"
+                      aria-label="Telemetry Drift Explanation"
+                    >
+                      <span data-role="drift-info-badge">Seed Nudge</span>
+                      <ha-icon class="tip-hint-icon" icon="mdi:information-outline" aria-hidden="true"></ha-icon>
+                    </button>
                     <button
                       type="button"
                       class="icon-btn"
@@ -3419,16 +4034,6 @@ class AetherNoiseCard extends HTMLElement {
                       <ha-icon icon="mdi:dice-multiple-outline" aria-hidden="true"></ha-icon>
                     </button>
                   </div>
-                  <div class="slider-row">
-                    <label class="slider-label" for="an-freq-level">Level</label>
-                    <input id="an-freq-level" type="range" min="0" max="25" step="0.5" data-role="freq-slider" aria-label="Monaural Frequency Level" />
-                    <span class="metric-pill">Max 25%</span>
-                  </div>
-                </div>
-                <div class="slider-row" style="margin-top:4px;padding-top:6px;border-top:1px solid color-mix(in srgb, var(--an-border) 55%, transparent);">
-                  <label class="slider-label" for="an-drift">Telemetry</label>
-                  <input id="an-drift" type="range" min="0" max="100" step="1" data-role="drift-slider" aria-label="Telemetry Drift" />
-                  <span class="metric-pill" data-role="drift-badge">40%</span>
                 </div>
               </section>
 
@@ -3482,6 +4087,69 @@ class AetherNoiseCard extends HTMLElement {
                 <span data-role="diag-reconnects">Reconnects: 0</span>
               </div>
             </div>
+
+            <!-- Shared Anchored Info Explanation Popover (Safe-DOM populated) -->
+            <div
+              class="floating-popover"
+              data-role="info-popover"
+              role="dialog"
+              aria-label="Soundscape Explanation"
+              hidden
+            >
+              <div class="popover-header">
+                <span data-role="info-popover-title"></span>
+                <button
+                  type="button"
+                  class="popover-close-btn"
+                  data-role="info-popover-close"
+                  data-haptic="light"
+                  title="Close Explanation"
+                  aria-label="Close Explanation"
+                >
+                  <ha-icon icon="mdi:close" aria-hidden="true"></ha-icon>
+                </button>
+              </div>
+              <div class="popover-body" data-role="info-popover-body"></div>
+            </div>
+
+            <!-- Shared Manual % Direct-Entry Popover -->
+            <div
+              class="pct-edit-popover"
+              data-role="pct-edit-popover"
+              role="dialog"
+              aria-label="Edit Percentage Value"
+              hidden
+            >
+              <div class="pct-edit-title" data-role="pct-edit-title">Set Value</div>
+              <div class="pct-edit-controls">
+                <input
+                  type="number"
+                  class="pct-edit-input"
+                  data-role="pct-edit-input"
+                  aria-label="Percentage Value"
+                />
+                <span class="pct-edit-unit">%</span>
+                <button
+                  type="button"
+                  class="pct-action-btn save"
+                  data-role="pct-edit-save"
+                  title="Save Value"
+                  aria-label="Save Value"
+                >
+                  <ha-icon icon="mdi:content-save-outline" aria-hidden="true"></ha-icon>
+                </button>
+                <button
+                  type="button"
+                  class="pct-action-btn"
+                  data-role="pct-edit-close"
+                  data-haptic="light"
+                  title="Close"
+                  aria-label="Close"
+                >
+                  <ha-icon icon="mdi:close" aria-hidden="true"></ha-icon>
+                </button>
+              </div>
+            </div>
           </div>
         </div>
 
@@ -3528,59 +4196,154 @@ class AetherNoiseCard extends HTMLElement {
     this._syncAdminLockUi();
   }
 
+  _createChoicePillButton(item, onClick) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "choice-btn";
+    btn.dataset.choiceValue = item.value;
+    if (item.blendShortcut) {
+      btn.dataset.blendShortcut = "true";
+    }
+    btn.dataset.haptic = "light";
+    btn.setAttribute("aria-pressed", "false");
+    btn.title = item.label;
+    btn.setAttribute("aria-label", item.label);
+    const icon = document.createElement("ha-icon");
+    icon.setAttribute("icon", item.icon);
+    icon.setAttribute("aria-hidden", "true");
+    const text = document.createElement("span");
+    text.textContent = item.label;
+    btn.append(icon, text);
+    btn.addEventListener("click", onClick);
+    return btn;
+  }
+
+  _handleMaskingPillClick(choiceValue) {
+    this._triggerLayerHighlight(1);
+    const allowBlend = Boolean(this._config?.allow_layer_blending);
+    const cur = this._station?.base_type || "colored_noise";
+
+    if (!allowBlend || choiceValue === "none" || choiceValue === "noise_fan_blend") {
+      this._queueMixerPatch({ base_type: choiceValue });
+      return;
+    }
+
+    // Multi-pill toggle between Colored Noise and Box Fan when blending is enabled
+    const hasNoise = cur === "colored_noise" || cur === "noise_fan_blend";
+    const hasFan = cur === "box_fan" || cur === "noise_fan_blend";
+    let nextNoise = hasNoise;
+    let nextFan = hasFan;
+    if (choiceValue === "colored_noise") {
+      nextNoise = !hasNoise;
+    } else if (choiceValue === "box_fan") {
+      nextFan = !hasFan;
+    }
+
+    let nextBase = "none";
+    if (nextNoise && nextFan) nextBase = "noise_fan_blend";
+    else if (nextNoise) nextBase = "colored_noise";
+    else if (nextFan) nextBase = "box_fan";
+    this._queueMixerPatch({ base_type: nextBase });
+  }
+
+  _handleNaturePillClick(choiceValue) {
+    this._triggerLayerHighlight(2);
+    const allowBlend = Boolean(this._config?.allow_layer_blending);
+    const curLayers = getActiveNatureLayers(this._station);
+    const levels = getNormalizedNatureLevels(this._station);
+
+    if (choiceValue === "none") {
+      this._queueMixerPatch({
+        nature_layer: "none",
+        nature_layers: [],
+      });
+      return;
+    }
+
+    if (!allowBlend) {
+      const nextLevel = levels[choiceValue] > 0 ? levels[choiceValue] : DEFAULT_NATURE_LEVELS[choiceValue] || 35;
+      levels[choiceValue] = nextLevel;
+      this._queueMixerPatch({
+        nature_layer: choiceValue,
+        nature_layers: [choiceValue],
+        nature_levels: levels,
+        nature_mix: nextLevel,
+      });
+      return;
+    }
+
+    let nextLayers = [...curLayers];
+    if (nextLayers.includes(choiceValue)) {
+      nextLayers = nextLayers.filter((k) => k !== choiceValue);
+    } else {
+      nextLayers.push(choiceValue);
+      if ((levels[choiceValue] || 0) <= 0) {
+        levels[choiceValue] = DEFAULT_NATURE_LEVELS[choiceValue] || 35;
+      }
+    }
+
+    if (nextLayers.length === 0) {
+      this._queueMixerPatch({
+        nature_layer: "none",
+        nature_layers: [],
+        nature_levels: levels,
+      });
+      return;
+    }
+
+    const maxMix = Math.max(...nextLayers.map((k) => levels[k] || 35));
+    this._queueMixerPatch({
+      nature_layer: nextLayers[0],
+      nature_layers: nextLayers,
+      nature_levels: levels,
+      nature_mix: maxMix,
+    });
+  }
+
   _populateStaticChoiceControls() {
     const baseGroup = this.shadowRoot.querySelector('[data-role="base-type-pills"]');
     for (const item of BASE_TYPE_CHOICES) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "choice-btn";
-      btn.dataset.choiceValue = item.value;
-      btn.dataset.haptic = "light";
-      btn.setAttribute("aria-pressed", "false");
-      btn.title = item.label;
-      btn.setAttribute("aria-label", item.label);
-      const icon = document.createElement("ha-icon");
-      icon.setAttribute("icon", item.icon);
-      icon.setAttribute("aria-hidden", "true");
-      const text = document.createElement("span");
-      text.textContent = item.label;
-      btn.append(icon, text);
-      btn.addEventListener("click", () => {
-        this._triggerLayerHighlight(1);
-        this._queueMixerPatch({ base_type: item.value });
-      });
-      baseGroup.appendChild(btn);
+      baseGroup.appendChild(
+        this._createChoicePillButton(item, () => this._handleMaskingPillClick(item.value))
+      );
     }
 
     const natureGroup = this.shadowRoot.querySelector('[data-role="nature-pills"]');
     for (const item of NATURE_LAYER_CHOICES) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "choice-btn";
-      btn.dataset.choiceValue = item.value;
-      btn.dataset.haptic = "light";
-      btn.setAttribute("aria-pressed", "false");
-      btn.title = item.label;
-      btn.setAttribute("aria-label", item.label);
-      const icon = document.createElement("ha-icon");
-      icon.setAttribute("icon", item.icon);
-      icon.setAttribute("aria-hidden", "true");
-      const text = document.createElement("span");
-      text.textContent = item.label;
-      btn.append(icon, text);
-      btn.addEventListener("click", () => {
-        this._triggerLayerHighlight(2);
-        this._queueMixerPatch({ nature_layer: item.value });
-      });
-      natureGroup.appendChild(btn);
+      natureGroup.appendChild(
+        this._createChoicePillButton(item, () => this._handleNaturePillClick(item.value))
+      );
     }
 
-    const freqSelect = this.shadowRoot.querySelector('[data-role="freq-select"]');
+    const freqGroup = this.shadowRoot.querySelector('[data-role="freq-pills"]');
     for (const item of SLEEP_FREQ_CHOICES) {
-      const opt = document.createElement("option");
-      opt.value = item.value;
-      opt.textContent = item.label;
-      freqSelect.appendChild(opt);
+      freqGroup.appendChild(
+        this._createChoicePillButton(item, () => {
+          this._triggerLayerHighlight(3);
+          const patch = { sleep_frequency: item.value };
+          if (item.value !== "off" && (Number(this._station?.frequency_level) || 0) <= 0) {
+            patch.frequency_level = 15;
+          }
+          this._queueMixerPatch(patch);
+        })
+      );
+    }
+
+    const telemetryGroup = this.shadowRoot.querySelector('[data-role="telemetry-pills"]');
+    for (const item of TELEMETRY_MODE_CHOICES) {
+      telemetryGroup.appendChild(
+        this._createChoicePillButton(item, () => {
+          this._triggerLayerHighlight(4);
+          if (item.value === "none") {
+            this._queueMixerPatch({ telemetry_drift: 0 });
+          } else {
+            const cur = Number(this._station?.telemetry_drift) || 0;
+            this._queueMixerPatch({
+              telemetry_drift: cur > 0 ? cur : this._lastNonZeroDrift || 40,
+            });
+          }
+        })
+      );
     }
 
     const durSelect = this.shadowRoot.querySelector('[data-role="duration-select"]');
@@ -3593,29 +4356,312 @@ class AetherNoiseCard extends HTMLElement {
     durSelect.value = this._selectedDuration;
   }
 
-  _toggleWatchdogTip(open) {
-    this._watchdogTipOpen = Boolean(open);
-    const pill = this.shadowRoot?.querySelector('[data-role="watchdog-pill"]');
-    const popover = this.shadowRoot?.querySelector('[data-role="watchdog-tip"]');
-    if (pill) {
-      pill.setAttribute("aria-expanded", String(this._watchdogTipOpen));
+  /* -------------- Floating Info Popovers & Manual % Edit Popup ------------- */
+
+  _positionPopoverNearAnchor(popoverEl, anchorEl) {
+    const shell = this.shadowRoot?.querySelector('[data-role="console-shell"]');
+    if (!popoverEl || !anchorEl || !shell) return;
+    const shellRect = shell.getBoundingClientRect();
+    const anchorRect = anchorEl.getBoundingClientRect();
+    if (shellRect.width <= 0 || shellRect.height <= 0) return;
+
+    popoverEl.style.top = "8px";
+    popoverEl.style.left = "12px";
+    const popRect = popoverEl.getBoundingClientRect();
+    const popW = popRect.width || 240;
+    const popH = popRect.height || 120;
+
+    let left = anchorRect.left - shellRect.left;
+    if (left + popW > shellRect.width - 10) {
+      left = shellRect.width - popW - 10;
     }
-    if (popover) {
-      popover.hidden = !this._watchdogTipOpen;
+    left = Math.max(10, left);
+
+    let top = anchorRect.bottom - shellRect.top + 6;
+    if (top + popH > shellRect.height - 10) {
+      const above = anchorRect.top - shellRect.top - popH - 6;
+      if (above >= 8) {
+        top = above;
+      } else {
+        top = Math.max(8, shellRect.height - popH - 10);
+      }
     }
+
+    popoverEl.style.left = `${Math.round(left)}px`;
+    popoverEl.style.top = `${Math.round(top)}px`;
+  }
+
+  _closeInfoPopover() {
+    if (this._activeInfoAnchor) {
+      this._activeInfoAnchor.setAttribute("aria-expanded", "false");
+    }
+    this._activeInfoTopic = null;
+    this._activeInfoAnchor = null;
+    const pop = this.shadowRoot?.querySelector('[data-role="info-popover"]');
+    if (pop) {
+      pop.hidden = true;
+    }
+  }
+
+  _toggleInfoPopover(topic, anchorEl) {
+    this._closePctEditor();
+    if (this._activeInfoTopic === topic && this._activeInfoAnchor === anchorEl) {
+      this._closeInfoPopover();
+      return;
+    }
+    if (this._activeInfoAnchor) {
+      this._activeInfoAnchor.setAttribute("aria-expanded", "false");
+    }
+    this._activeInfoTopic = topic;
+    this._activeInfoAnchor = anchorEl || null;
+    if (anchorEl) {
+      anchorEl.setAttribute("aria-expanded", "true");
+    }
+    const pop = this.shadowRoot?.querySelector('[data-role="info-popover"]');
+    if (!pop) return;
+    this._renderInfoPopoverContent(topic);
+    pop.hidden = false;
+    if (anchorEl) {
+      this._positionPopoverNearAnchor(pop, anchorEl);
+    }
+  }
+
+  _renderInfoPopoverContent(topic) {
+    const titleEl = this.shadowRoot?.querySelector('[data-role="info-popover-title"]');
+    const bodyEl = this.shadowRoot?.querySelector('[data-role="info-popover-body"]');
+    if (!titleEl || !bodyEl) return;
+
+    const st = this._station || DEFAULT_STATION_STATE;
+    const tp = computeLiveTelemetryPreview(st);
+    const items = [];
+    const addItem = (heading, desc) => {
+      const wrap = document.createElement("div");
+      wrap.className = "popover-item";
+      if (heading) {
+        const h = document.createElement("span");
+        h.className = "popover-item-title";
+        h.textContent = heading;
+        wrap.appendChild(h);
+      }
+      const p = document.createElement("span");
+      p.textContent = desc;
+      wrap.appendChild(p);
+      items.push(wrap);
+    };
+
+    if (topic === "watchdog") {
+      const modeName = st.watchdog_mode === "aggressive" ? "Aggressive" : "Strict";
+      titleEl.textContent = `Stream Watchdog (${modeName})`;
+      addItem(
+        null,
+        "Monitors active local LAN speaker streams and silently reconnects dropped Wi-Fi or Google Cast sessions (muting across receiver launch to defeat the Cast chime)."
+      );
+      addItem(
+        "Strict (Voice-Stop Friendly)",
+        "Recovers unexpected network/HTTP drops while letting 'Hey Google, stop' or physical speaker stop buttons end playback cleanly."
+      );
+      addItem(
+        "Aggressive (Always Recover)",
+        "Always restarts playback after any drop or external stop until explicitly stopped in Home Assistant."
+      );
+    } else if (topic === "warmth") {
+      const alpha = Number(tp.effAlpha ?? st.noise_alpha ?? 1.43).toFixed(2);
+      titleEl.textContent = `Masking Warmth & Noise Color (α ${alpha})`;
+      addItem(
+        null,
+        "Tilts the 1/f^(α/2) spectral roll-off across Colored Noise and Box Fan airflow without changing overall RMS loudness."
+      );
+      addItem(
+        "White (0–25%, α 0.0–0.5)",
+        "Bright equal-energy-per-Hz hiss. Best for masking sharp high-pitched transients (voices, dishes, barking, tinnitus); often disliked by light or treble-sensitive sleepers who find bright static fatiguing."
+      );
+      addItem(
+        "Pink (30–65%, α 0.7–1.4)",
+        "Balanced equal-energy-per-octave waterfall spectrum. Smooths everyday room and street distractions without piercing treble—best starting point for most light-to-moderate sleepers."
+      );
+      addItem(
+        "Brown / Deep (70–100%, α 1.5–2.2)",
+        "Steep low-end cabin/surf roll-off with zero high-end hiss. Masks HVAC, traffic, and footsteps while calming racing or ADHD minds; can sound boomy on large subwoofers or subtle on tiny phone speakers."
+      );
+    } else if (topic === "fan_mix") {
+      titleEl.textContent = `Colored Noise ↔ Box Fan Balance (${Math.round(Number(st.fan_mix) || 50)}%)`;
+      addItem(
+        null,
+        "Equal-power crossfade between Colored Noise texture (0%) and mechanical Box Fan blade/motor harmonics (100%). Try 25–40% to tuck a subtle motor hum behind Pink or Brown noise."
+      );
+    } else if (topic === "nature") {
+      titleEl.textContent = "Organic Nature & Progressive Weather Physics";
+      addItem(
+        null,
+        "Higher % both shifts the equal-power Masking ↔ Nature balance toward Nature and deepens each generator's physical weather intensity (with sleep-safety filters that remove sharp startle transients):"
+      );
+      addItem(
+        "Ocean (Gentle Swell → Rolling Surf → Heavy Breakers)",
+        "Grows wave height, sub-bass swell, and foam wash while slowing wave cadence (~9s → ~13.5s) to pace calm sleep breathing—never fast choppy waves."
+      );
+      addItem(
+        "Rain (Light Patter → Steady Rain → Driving Rain)",
+        "Scales fine windowpane droplets (~18/s) into a dense driving downpour (~105/s) that excels at masking irregular room ticks and conversation."
+      );
+      addItem(
+        "Thunder (Far Horizon → Rolling Storm → Overhead Roll)",
+        "Brings low <350 Hz cloud rumbles closer and slightly more frequent with smooth >=850 ms swells—zero sharp lightning cracks that trigger sleep startle reflexes."
+      );
+      addItem(
+        "Wind (Soft Breeze → Brisk Gusts → Heavy Gale)",
+        "Builds deep buffeting air rush and warm <1.5 kHz howling gusts for a cozy winter-storm feel without shrill 3 kHz hurricane whistling."
+      );
+    } else if (topic === "freq") {
+      titleEl.textContent = "Monaural Sleep Frequency (25% Safety Cap)";
+      addItem(
+        null,
+        "Mono-safe amplitude-modulated harmonic tones hard-capped at 25% so pulses stay tucked softly beneath Masking & Nature. Kept single-select so competing beat rates never clash or cause ear fatigue."
+      );
+      addItem(
+        "Theta (5.5 Hz) — Twilight / Wind-Down",
+        "Drowsy REM-border pulse that helps quiet racing bedtime thoughts and ease sleep onset. Great for falling asleep or naps; ultra-light sleepers may notice 5.5 Hz flutter late at night."
+      );
+      addItem(
+        "Delta (2.5 Hz) — Deep Overnight Sleep",
+        "Slow, wide slow-wave (N3) rhythm geared toward staying asleep all night. Preferred by deep-sleep seekers; can feel sluggish while still wide awake reading."
+      );
+      addItem(
+        "Warm Drone — Beat-Free Harmonic Anchor",
+        "Continuous fifth chord (1x + 1.5x carrier) with zero rhythmic throbbing—ideal for pulse-sensitive sleepers who dislike pulsing beats."
+      );
+      addItem(
+        "45m Auto-Ramp — Fall-Asleep & Fade",
+        "15m Theta (5.5 Hz) → 20m glide to Delta (2.5 Hz) → 10m cosine fade to 0% silence while Masking & Nature continue all night."
+      );
+    } else if (topic === "telemetry") {
+      const seedLabel = tp.seed ? `#${tp.seed}` : "Auto";
+      titleEl.textContent = `Nightly Telemetry Drift (${Math.round(tp.driftPct)}% · Seed ${seedLabel})`;
+      addItem(
+        "Additive Nightly Micro-Nudges (Presets Stay Untouched)",
+        "Telemetry Drift never moves your saved base sliders—it applies subtle nightly offsets ON TOP of your presets (shown in the Amber pills next to each section's base % and the 4·Telemetry Amber waveform)."
+      );
+
+      const ts = st.telemetry_summary || {};
+      const sensorParts = [];
+      if (ts.weather_condition) sensorParts.push(`Weather: ${ts.weather_condition}`);
+      if (typeof ts.temp_delta_c === "number") {
+        sensorParts.push(`Indoor-Outdoor Δ: ${ts.temp_delta_c >= 0 ? "+" : ""}${ts.temp_delta_c}°C`);
+      } else if (typeof ts.outdoor_temp_c === "number") {
+        sensorParts.push(`Outdoor: ${ts.outdoor_temp_c}°C`);
+      }
+      if (typeof ts.activity_score === "number") {
+        sensorParts.push(`24h Activity: ${Math.round(ts.activity_score * 100)}%`);
+      }
+      addItem(
+        "Tonight's Inputs",
+        sensorParts.length > 0
+          ? `${sensorParts.join(" · ")} + calendar date seed ${seedLabel}.`
+          : `Calendar date seed ${seedLabel} micro-drift (optional weather/temp/activity sensors can be linked in Integration Options).`
+      );
+
+      if (tp.driftPct <= 0) {
+        addItem(
+          "Tonight's Effective Nudges",
+          "None (0% Drift) — Playing 100% exact manual slider settings with zero nightly variation."
+        );
+      } else {
+        const wSign = tp.warmthDelta >= 0 ? "+" : "";
+        const nSign = tp.natureDelta >= 0 ? "+" : "";
+        const cSign = tp.carrierHzDelta >= 0 ? "+" : "";
+        addItem(
+          "Tonight's Effective Nudges",
+          `Masking Warmth: ${Math.round(tp.baseWarmth)}% → ${Math.round(tp.effWarmth)}% (${wSign}${tp.warmthDelta.toFixed(1)}%) · Nature: ${Math.round(tp.baseNatureMix)}% → ${Math.round(tp.effNatureMix)}% (${nSign}${tp.natureDelta.toFixed(1)}%) · Carrier Tone: ${cSign}${tp.carrierHzDelta.toFixed(1)} Hz (${tp.effCarrierHz.toFixed(0)} Hz, level cap untouched).`
+        );
+      }
+    }
+
+    bodyEl.replaceChildren(...items);
+  }
+
+  _closePctEditor() {
+    this._pctEditSpec = null;
+    const pop = this.shadowRoot?.querySelector('[data-role="pct-edit-popover"]');
+    if (pop) {
+      pop.hidden = true;
+    }
+  }
+
+  _openPctEditor(spec, anchorEl) {
+    if (this._isControlLockedForCaller()) {
+      this._haptic("failure");
+      this._setNotice("Station controls are locked to Home Assistant Administrators.", "warning");
+      return;
+    }
+    this._closeInfoPopover();
+    this._pctEditSpec = spec;
+    const pop = this.shadowRoot?.querySelector('[data-role="pct-edit-popover"]');
+    const titleEl = this.shadowRoot?.querySelector('[data-role="pct-edit-title"]');
+    const inputEl = this.shadowRoot?.querySelector('[data-role="pct-edit-input"]');
+    if (!pop || !titleEl || !inputEl) return;
+
+    titleEl.textContent = spec.title;
+    inputEl.min = String(spec.min);
+    inputEl.max = String(spec.max);
+    inputEl.step = String(spec.step);
+    inputEl.value = String(spec.current);
+
+    pop.hidden = false;
+    if (anchorEl) {
+      this._positionPopoverNearAnchor(pop, anchorEl);
+    }
+    window.requestAnimationFrame(() => {
+      try {
+        inputEl.focus();
+        inputEl.select();
+      } catch (_) {}
+    });
+  }
+
+  _commitPctEditor() {
+    const spec = this._pctEditSpec;
+    const inputEl = this.shadowRoot?.querySelector('[data-role="pct-edit-input"]');
+    if (!spec || !inputEl) return;
+
+    const raw = Number(inputEl.value);
+    if (!Number.isFinite(raw)) {
+      this._haptic("failure");
+      return;
+    }
+
+    const hitCap = spec.warnAbove !== undefined && raw > spec.warnAbove;
+    const clamped = clampNum(raw, spec.min, spec.max);
+    const rounded =
+      spec.step < 1 ? Math.round(clamped * 2) / 2 : Math.round(clamped);
+
+    if (hitCap) {
+      this._haptic("warning");
+      this._setNotice("Clamped to 25% monaural sleep safety ceiling.", "warning", false);
+    } else {
+      this._haptic("light");
+    }
+
+    if (typeof spec.onSave === "function") {
+      spec.onSave(rounded);
+    }
+    this._closePctEditor();
   }
 
   _bindInteractiveEvents() {
     const gearBtn = this.shadowRoot.querySelector('[data-role="settings-gear"]');
     const closeBtn = this.shadowRoot.querySelector('[data-role="settings-close"]');
     const backdrop = this.shadowRoot.querySelector('[data-role="drawer-backdrop"]');
-    const watchdogPill = this.shadowRoot.querySelector('[data-role="watchdog-pill"]');
-    const watchdogTip = this.shadowRoot.querySelector('[data-role="watchdog-tip"]');
+    const infoPopover = this.shadowRoot.querySelector('[data-role="info-popover"]');
+    const infoCloseBtn = this.shadowRoot.querySelector('[data-role="info-popover-close"]');
+    const pctPopover = this.shadowRoot.querySelector('[data-role="pct-edit-popover"]');
+    const pctInput = this.shadowRoot.querySelector('[data-role="pct-edit-input"]');
+    const pctSaveBtn = this.shadowRoot.querySelector('[data-role="pct-edit-save"]');
+    const pctCloseBtn = this.shadowRoot.querySelector('[data-role="pct-edit-close"]');
 
     gearBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       if (gearBtn.hidden) return;
-      this._toggleWatchdogTip(false);
+      this._closeInfoPopover();
+      this._closePctEditor();
       this._toggleDrawer(!this._drawerOpen);
     });
     closeBtn.addEventListener("click", (ev) => {
@@ -3627,24 +4673,206 @@ class AetherNoiseCard extends HTMLElement {
       this._toggleDrawer(false);
     });
 
-    watchdogPill.addEventListener("click", (ev) => {
+    const bindInfoTrigger = (role, topic) => {
+      const btn = this.shadowRoot.querySelector(`[data-role="${role}"]`);
+      if (!btn) return;
+      btn.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        this._toggleInfoPopover(topic, btn);
+      });
+    };
+
+    bindInfoTrigger("watchdog-pill", "watchdog");
+    bindInfoTrigger("alpha-pill", "warmth");
+    bindInfoTrigger("fan-mix-info-pill", "fan_mix");
+    bindInfoTrigger("freq-info-pill", "freq");
+    bindInfoTrigger("drift-info-pill", "telemetry");
+    bindInfoTrigger("warmth-nudge-pill", "telemetry");
+    bindInfoTrigger("nature-nudge-pill", "telemetry");
+    bindInfoTrigger("freq-nudge-pill", "telemetry");
+
+    infoPopover.addEventListener("click", (ev) => ev.stopPropagation());
+    infoCloseBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      this._toggleWatchdogTip(!this._watchdogTipOpen);
+      this._closeInfoPopover();
     });
-    watchdogTip.addEventListener("click", (ev) => {
+
+    pctPopover.addEventListener("click", (ev) => ev.stopPropagation());
+    pctSaveBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
+      this._commitPctEditor();
     });
+    pctCloseBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      this._closePctEditor();
+    });
+    pctInput.addEventListener("keydown", (ev) => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this._commitPctEditor();
+      } else if (ev.key === "Escape") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        this._closePctEditor();
+      }
+    });
+
+    // Clickable section-header % pills
+    const warmthBadge = this.shadowRoot.querySelector('[data-role="warmth-badge"]');
+    warmthBadge.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      this._openPctEditor(
+        {
+          title: "Masking Warmth (0–100%)",
+          min: 0,
+          max: 100,
+          step: 1,
+          current: Math.round(Number(this._station?.warmth) || 0),
+          onSave: (val) => {
+            this._triggerLayerHighlight(1);
+            const patch = { warmth: val };
+            if (this._station?.base_type === "none" && val > 0) {
+              patch.base_type = this._lastNonZeroBaseType || "colored_noise";
+            }
+            this._queueMixerPatch(patch);
+          },
+        },
+        warmthBadge
+      );
+    });
+
+    const fanMixPctBtn = this.shadowRoot.querySelector('[data-role="fan-mix-pct-pill"]');
+    fanMixPctBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      this._openPctEditor(
+        {
+          title: "Fan Mix Balance (0–100%)",
+          min: 0,
+          max: 100,
+          step: 1,
+          current: Math.round(Number(this._station?.fan_mix) ?? 50),
+          onSave: (val) => {
+            this._triggerLayerHighlight(1);
+            this._queueMixerPatch({ fan_mix: val });
+          },
+        },
+        fanMixPctBtn
+      );
+    });
+
+    const natureBadge = this.shadowRoot.querySelector('[data-role="nature-badge"]');
+    natureBadge.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const activeLayers = getActiveNatureLayers(this._station);
+      const levels = getNormalizedNatureLevels(this._station);
+      const curPct =
+        activeLayers.length > 0
+          ? Math.round(Math.max(...activeLayers.map((k) => levels[k] || 0)))
+          : 0;
+      this._openPctEditor(
+        {
+          title:
+            activeLayers.length > 1
+              ? "Master Organic Nature Blend (0–100%)"
+              : "Organic Nature Mix & Intensity (0–100%)",
+          min: 0,
+          max: 100,
+          step: 1,
+          current: curPct,
+          onSave: (val) => {
+            this._triggerLayerHighlight(2);
+            const nextLevels = { ...levels };
+            let nextLayers = [...activeLayers];
+            if (nextLayers.length === 0 && val > 0) {
+              const fallback = this._lastActiveNatureSource || "ocean";
+              nextLayers = [fallback];
+              nextLevels[fallback] = val;
+            } else if (nextLayers.length === 1) {
+              nextLevels[nextLayers[0]] = val;
+            } else if (nextLayers.length > 1) {
+              const curMax = Math.max(...nextLayers.map((k) => nextLevels[k] || 0));
+              for (const k of nextLayers) {
+                nextLevels[k] =
+                  curMax > 0.5
+                    ? Math.round(clampNum((nextLevels[k] * val) / curMax, 0, 100))
+                    : val;
+              }
+            }
+            this._queueMixerPatch({
+              nature_layer: nextLayers[0] || "none",
+              nature_layers: nextLayers,
+              nature_levels: nextLevels,
+              nature_mix: val,
+            });
+          },
+        },
+        natureBadge
+      );
+    });
+
+    const freqBadge = this.shadowRoot.querySelector('[data-role="freq-badge"]');
+    freqBadge.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      const isOff = this._station?.sleep_frequency === "off";
+      const curLvl = isOff ? 0 : Number(this._station?.frequency_level) || 0;
+      this._openPctEditor(
+        {
+          title: "Monaural Frequency Level (0–25% Cap)",
+          min: 0,
+          max: 25,
+          step: 0.5,
+          warnAbove: 25,
+          current: Number(curLvl.toFixed(1)),
+          onSave: (val) => {
+            this._triggerLayerHighlight(3);
+            const patch = { frequency_level: val };
+            if (this._station?.sleep_frequency === "off" && val > 0) {
+              patch.sleep_frequency = this._lastNonZeroFreqMode || "theta";
+            }
+            this._queueMixerPatch(patch);
+          },
+        },
+        freqBadge
+      );
+    });
+
+    const driftBadge = this.shadowRoot.querySelector('[data-role="drift-badge"]');
+    driftBadge.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      this._openPctEditor(
+        {
+          title: "Telemetry Drift (0–100%)",
+          min: 0,
+          max: 100,
+          step: 1,
+          current: Math.round(Number(this._station?.telemetry_drift) || 0),
+          onSave: (val) => {
+            this._triggerLayerHighlight(4);
+            this._queueMixerPatch({ telemetry_drift: val });
+          },
+        },
+        driftBadge
+      );
+    });
+
     this.shadowRoot.addEventListener("click", () => {
-      if (this._watchdogTipOpen) {
-        this._toggleWatchdogTip(false);
+      if (this._activeInfoTopic) {
+        this._closeInfoPopover();
+      }
+      if (this._pctEditSpec) {
+        this._closePctEditor();
       }
     });
 
     this.shadowRoot.addEventListener("keydown", (ev) => {
       if (ev.key === "Escape") {
-        if (this._watchdogTipOpen) {
+        if (this._pctEditSpec) {
           ev.stopPropagation();
-          this._toggleWatchdogTip(false);
+          this._closePctEditor();
+        } else if (this._activeInfoTopic) {
+          ev.stopPropagation();
+          this._closeInfoPopover();
         } else if (this._drawerOpen) {
           ev.stopPropagation();
           this._toggleDrawer(false);
@@ -3652,8 +4880,9 @@ class AetherNoiseCard extends HTMLElement {
       }
     });
 
-    const bindRange = (role, paramKey, layerIdx, capWarnAt = null) => {
+    const bindRange = (role, paramKey, layerIdx, capWarnAt = null, onExtra = null) => {
       const slider = this.shadowRoot.querySelector(`[data-role="${role}"]`);
+      if (!slider) return;
       slider.addEventListener("input", () => {
         const val = Number(slider.value);
         if (String(val) !== slider.dataset.lastStep) {
@@ -3665,21 +4894,22 @@ class AetherNoiseCard extends HTMLElement {
           }
         }
         this._triggerLayerHighlight(layerIdx);
-        this._queueMixerPatch({ [paramKey]: val });
+        const patch = { [paramKey]: val };
+        if (typeof onExtra === "function") {
+          onExtra(val, patch);
+        }
+        this._queueMixerPatch(patch);
       });
     };
 
     bindRange("warmth-slider", "warmth", 1);
-    bindRange("nature-slider", "nature_mix", 2);
-    bindRange("freq-slider", "frequency_level", 3, 25);
-    bindRange("drift-slider", "telemetry_drift", 1);
-
-    const freqSelect = this.shadowRoot.querySelector('[data-role="freq-select"]');
-    freqSelect.addEventListener("change", () => {
-      this._haptic("selection");
-      this._triggerLayerHighlight(3);
-      this._queueMixerPatch({ sleep_frequency: freqSelect.value });
+    bindRange("fan-mix-slider", "fan_mix", 1);
+    bindRange("freq-slider", "frequency_level", 3, 25, (val, patch) => {
+      if (this._station?.sleep_frequency === "off" && val > 0) {
+        patch.sleep_frequency = this._lastNonZeroFreqMode || "theta";
+      }
     });
+    bindRange("drift-slider", "telemetry_drift", 4);
 
     const speakerSelect = this.shadowRoot.querySelector('[data-role="speaker-select"]');
     speakerSelect.addEventListener("change", () => {
@@ -3731,6 +4961,208 @@ class AetherNoiseCard extends HTMLElement {
     this.shadowRoot.querySelector('[data-role="stop-all-btn"]').addEventListener("click", () => {
       this._invokeAction("stop_speakers", { fade_out_seconds: 5 });
     });
+  }
+
+  _syncDynamicNatureSliders(activeLayers, levels, locked) {
+    const wrap = this.shadowRoot?.querySelector('[data-role="nature-sliders-wrap"]');
+    if (!wrap) return;
+
+    const multi = activeLayers.length > 1;
+    const rowSchemaKey =
+      activeLayers.length === 0
+        ? "none"
+        : `${multi ? "multi" : "single"}:${activeLayers.join(",")}`;
+
+    if (this._renderedNatureRowKey !== rowSchemaKey) {
+      this._renderedNatureRowKey = rowSchemaKey;
+      const rows = [];
+
+      if (activeLayers.length === 0) {
+        const row = document.createElement("div");
+        row.className = "slider-row";
+        row.dataset.muted = "true";
+
+        const lbl = document.createElement("span");
+        lbl.className = "slider-label";
+        lbl.textContent = "Nature Mix";
+
+        const slider = document.createElement("input");
+        slider.type = "range";
+        slider.min = "0";
+        slider.max = "100";
+        slider.step = "1";
+        slider.value = "0";
+        slider.disabled = true;
+        slider.setAttribute("aria-label", "Organic Nature Mix (Muted)");
+
+        const infoBtn = document.createElement("button");
+        infoBtn.type = "button";
+        infoBtn.className = "info-pill";
+        infoBtn.dataset.haptic = "light";
+        infoBtn.setAttribute("aria-expanded", "false");
+        infoBtn.title = "Organic Nature is set to None — Click to view progressive weather guide";
+        infoBtn.setAttribute("aria-label", "Organic Nature Weather Intensity Guide");
+        const txt = document.createElement("span");
+        txt.textContent = "Muted";
+        const icon = document.createElement("ha-icon");
+        icon.className = "tip-hint-icon";
+        icon.setAttribute("icon", "mdi:information-outline");
+        icon.setAttribute("aria-hidden", "true");
+        infoBtn.append(txt, icon);
+        infoBtn.addEventListener("click", (ev) => {
+          ev.stopPropagation();
+          this._toggleInfoPopover("nature", infoBtn);
+        });
+
+        row.append(lbl, slider, infoBtn);
+        rows.push(row);
+      } else {
+        for (const src of activeLayers) {
+          const choice = NATURE_LAYER_CHOICES.find((c) => c.value === src);
+          const labelName = choice ? choice.label : src;
+          const row = document.createElement("div");
+          row.className = "slider-row";
+          row.dataset.natureSource = src;
+
+          const labelCluster = document.createElement("span");
+          labelCluster.className = "slider-label-cluster";
+          const lbl = document.createElement("label");
+          lbl.className = "slider-label";
+          lbl.setAttribute("for", `an-nature-${src}`);
+          lbl.textContent = labelName;
+          labelCluster.appendChild(lbl);
+
+          if (multi) {
+            const pctBtn = document.createElement("button");
+            pctBtn.type = "button";
+            pctBtn.className = "metric-pill editable-pct-pill";
+            pctBtn.dataset.naturePctFor = src;
+            pctBtn.dataset.haptic = "light";
+            pctBtn.title = `Click to enter exact ${labelName} %`;
+            pctBtn.setAttribute("aria-label", `Edit ${labelName} percentage`);
+            pctBtn.addEventListener("click", (ev) => {
+              ev.stopPropagation();
+              const curLevels = getNormalizedNatureLevels(this._station);
+              this._openPctEditor(
+                {
+                  title: `${labelName} Mix & Intensity (0–100%)`,
+                  min: 0,
+                  max: 100,
+                  step: 1,
+                  current: Math.round(curLevels[src] ?? 35),
+                  onSave: (val) => {
+                    this._triggerLayerHighlight(2);
+                    const nextLevels = {
+                      ...getNormalizedNatureLevels(this._station),
+                      [src]: val,
+                    };
+                    const curActive = getActiveNatureLayers(this._station);
+                    const maxMix =
+                      curActive.length > 0
+                        ? Math.max(...curActive.map((k) => nextLevels[k] || 0))
+                        : val;
+                    this._queueMixerPatch({
+                      nature_levels: nextLevels,
+                      nature_mix: maxMix,
+                    });
+                  },
+                },
+                pctBtn
+              );
+            });
+            labelCluster.appendChild(pctBtn);
+          }
+
+          const slider = document.createElement("input");
+          slider.id = `an-nature-${src}`;
+          slider.type = "range";
+          slider.min = "0";
+          slider.max = "100";
+          slider.step = "1";
+          slider.dataset.natureSliderFor = src;
+          slider.setAttribute("aria-label", `${labelName} Mix and Weather Intensity`);
+          slider.addEventListener("input", () => {
+            const val = Number(slider.value);
+            if (String(val) !== slider.dataset.lastStep) {
+              slider.dataset.lastStep = String(val);
+              this._haptic("selection");
+            }
+            this._triggerLayerHighlight(2);
+            const nextLevels = {
+              ...getNormalizedNatureLevels(this._station),
+              [src]: val,
+            };
+            const curActive = getActiveNatureLayers(this._station);
+            const maxMix =
+              curActive.length > 0
+                ? Math.max(...curActive.map((k) => nextLevels[k] || 0))
+                : val;
+            this._queueMixerPatch({
+              nature_levels: nextLevels,
+              nature_mix: maxMix,
+            });
+          });
+
+          const infoBtn = document.createElement("button");
+          infoBtn.type = "button";
+          infoBtn.className = "info-pill";
+          infoBtn.dataset.natureInfoFor = src;
+          infoBtn.dataset.haptic = "light";
+          infoBtn.setAttribute("aria-expanded", "false");
+          const txt = document.createElement("span");
+          txt.dataset.natureTierFor = src;
+          const icon = document.createElement("ha-icon");
+          icon.className = "tip-hint-icon";
+          icon.setAttribute("icon", "mdi:information-outline");
+          icon.setAttribute("aria-hidden", "true");
+          infoBtn.append(txt, icon);
+          infoBtn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            this._toggleInfoPopover("nature", infoBtn);
+          });
+
+          row.append(labelCluster, slider, infoBtn);
+          rows.push(row);
+        }
+      }
+
+      wrap.replaceChildren(...rows);
+    }
+
+    // Update live values in place without stealing active slider pointer/focus
+    for (const src of activeLayers) {
+      const pct = Math.round(clampNum(levels[src] ?? 35, 0, 100));
+      const tier = describeNatureTier(src, pct);
+      const choice = NATURE_LAYER_CHOICES.find((c) => c.value === src);
+      const labelName = choice ? choice.label : src;
+
+      const row = wrap.querySelector(`[data-nature-source="${src}"]`);
+      if (row) {
+        row.dataset.muted = String(pct <= 0);
+      }
+      const slider = wrap.querySelector(`[data-nature-slider-for="${src}"]`);
+      if (slider) {
+        slider.disabled = locked;
+        if (this.shadowRoot.activeElement !== slider) {
+          slider.value = String(pct);
+        }
+      }
+      const pctBtn = wrap.querySelector(`[data-nature-pct-for="${src}"]`);
+      if (pctBtn) {
+        pctBtn.textContent = `${pct}%`;
+        pctBtn.disabled = locked;
+      }
+      const tierSpan = wrap.querySelector(`[data-nature-tier-for="${src}"]`);
+      if (tierSpan) {
+        tierSpan.textContent = tier;
+      }
+      const infoBtn = wrap.querySelector(`[data-nature-info-for="${src}"]`);
+      if (infoBtn) {
+        const summary = `${labelName} Intensity: ${tier} (${pct}%) — Click for progressive weather & sleeper fit guide`;
+        infoBtn.title = summary;
+        infoBtn.setAttribute("aria-label", summary);
+      }
+    }
   }
 
   _syncSpeakerSelectOptions() {
@@ -3786,7 +5218,12 @@ class AetherNoiseCard extends HTMLElement {
     if (!this._domBuilt) return;
     const st = this._station || DEFAULT_STATION_STATE;
     const locked = this._isControlLockedForCaller();
+    const allowBlend = Boolean(this._config?.allow_layer_blending);
+    const activeNature = getActiveNatureLayers(st);
+    const natureLevels = getNormalizedNatureLevels(st);
+    const tp = computeLiveTelemetryPreview(st);
 
+    // 1. Header DSP Status Pill
     const statusPill = this.shadowRoot.querySelector('[data-role="status-pill"]');
     const statusLabel = this.shadowRoot.querySelector('[data-role="status-label"]');
     if (statusPill && statusLabel) {
@@ -3810,58 +5247,210 @@ class AetherNoiseCard extends HTMLElement {
       randomBadge.hidden = !Boolean(st.is_broadcasting && st.random_override_active);
     }
 
+    // 2. Masking Pills & Sliders
+    const baseOff = st.base_type === "none";
     for (const btn of this.shadowRoot.querySelectorAll('[data-role="base-type-pills"] .choice-btn')) {
-      btn.setAttribute("aria-pressed", String(btn.dataset.choiceValue === st.base_type));
-      btn.disabled = locked;
-    }
-    for (const btn of this.shadowRoot.querySelectorAll('[data-role="nature-pills"] .choice-btn')) {
-      btn.setAttribute("aria-pressed", String(btn.dataset.choiceValue === st.nature_layer));
+      const val = btn.dataset.choiceValue;
+      if (btn.dataset.blendShortcut === "true") {
+        btn.hidden = allowBlend;
+      }
+      let pressed = val === st.base_type;
+      if (allowBlend && st.base_type === "noise_fan_blend") {
+        pressed = val === "colored_noise" || val === "box_fan";
+      }
+      btn.setAttribute("aria-pressed", String(pressed));
       btn.disabled = locked;
     }
 
-    const syncInput = (role, val) => {
+    const fanMixRow = this.shadowRoot.querySelector('[data-role="fan-mix-row"]');
+    if (fanMixRow) {
+      fanMixRow.hidden = st.base_type !== "noise_fan_blend";
+    }
+    const warmthRow = this.shadowRoot.querySelector('[data-role="warmth-slider-row"]');
+    if (warmthRow) {
+      warmthRow.dataset.muted = String(baseOff);
+    }
+
+    // 3. Nature Pills & Dynamic Per-Sound Sliders
+    for (const btn of this.shadowRoot.querySelectorAll('[data-role="nature-pills"] .choice-btn')) {
+      const val = btn.dataset.choiceValue;
+      const pressed =
+        val === "none" ? activeNature.length === 0 : activeNature.includes(val);
+      btn.setAttribute("aria-pressed", String(pressed));
+      btn.disabled = locked;
+    }
+    this._syncDynamicNatureSliders(activeNature, natureLevels, locked);
+
+    // 4. Monaural Frequency Pills & Slider
+    const freqOff = st.sleep_frequency === "off" || (Number(st.frequency_level) || 0) <= 0;
+    for (const btn of this.shadowRoot.querySelectorAll('[data-role="freq-pills"] .choice-btn')) {
+      btn.setAttribute("aria-pressed", String(btn.dataset.choiceValue === st.sleep_frequency));
+      btn.disabled = locked;
+    }
+    const freqRow = this.shadowRoot.querySelector('[data-role="freq-slider-row"]');
+    if (freqRow) {
+      freqRow.dataset.muted = String(freqOff);
+    }
+
+    // 5. Telemetry Drift Pills & Slider
+    const driftPct = Math.round(Number(st.telemetry_drift) || 0);
+    const driftOff = driftPct <= 0;
+    for (const btn of this.shadowRoot.querySelectorAll('[data-role="telemetry-pills"] .choice-btn')) {
+      const val = btn.dataset.choiceValue;
+      const pressed = val === "none" ? driftOff : !driftOff;
+      btn.setAttribute("aria-pressed", String(pressed));
+      btn.disabled = locked;
+    }
+    const driftRow = this.shadowRoot.querySelector('[data-role="drift-slider-row"]');
+    if (driftRow) {
+      driftRow.dataset.muted = String(driftOff);
+    }
+
+    const syncInput = (role, val, forceDisabled = false) => {
       const el = this.shadowRoot.querySelector(`[data-role="${role}"]`);
       if (!el) return;
-      el.disabled = locked;
+      el.disabled = locked || forceDisabled;
       if (this.shadowRoot.activeElement !== el) {
         el.value = String(val);
       }
     };
 
-    syncInput("warmth-slider", st.warmth);
-    syncInput("nature-slider", st.nature_mix);
-    syncInput("freq-slider", Math.min(25, Number(st.frequency_level) || 0));
-    syncInput("drift-slider", st.telemetry_drift);
-    syncInput("freq-select", st.sleep_frequency);
+    syncInput("warmth-slider", st.warmth, baseOff);
+    syncInput("fan-mix-slider", st.fan_mix ?? 50, baseOff);
+    syncInput(
+      "freq-slider",
+      st.sleep_frequency === "off" ? 0 : Math.min(25, Number(st.frequency_level) || 0)
+    );
+    syncInput("drift-slider", driftPct);
 
-    const setBadge = (role, text) => {
+    const setBadge = (role, text, disabledState = null) => {
       const el = this.shadowRoot.querySelector(`[data-role="${role}"]`);
-      if (el) el.textContent = text;
+      if (!el) return;
+      el.textContent = text;
+      if (disabledState !== null && "disabled" in el) {
+        el.disabled = disabledState;
+      }
     };
 
-    const natureChoice = NATURE_LAYER_CHOICES.find((c) => c.value === st.nature_layer);
+    const baseWarmthPct = Math.round(Number(st.warmth) || 0);
+    const fanMixPct = Math.round(Number(st.fan_mix) ?? 50);
+    const combinedNaturePct =
+      activeNature.length > 0
+        ? Math.round(Math.max(...activeNature.map((k) => natureLevels[k] || 0)))
+        : 0;
+    const shownFreqPct =
+      st.sleep_frequency === "off" ? 0 : clampNum(st.frequency_level || 0, 0, 25);
+
+    setBadge("warmth-badge", baseOff ? "0%" : `${baseWarmthPct}%`, locked);
+    setBadge("fan-mix-pct-pill", `${fanMixPct}%`, locked);
+    setBadge("fan-mix-badge", describeFanMixCharacter(fanMixPct));
+    setBadge(
+      "nature-badge",
+      activeNature.length > 1 ? `Blend ${combinedNaturePct}%` : `${combinedNaturePct}%`,
+      locked
+    );
+    setBadge("freq-badge", `${shownFreqPct.toFixed(1)}%`, locked);
+    setBadge("drift-badge", `${driftPct}%`, locked);
+
+    // End-of-slider Info Pill Badges
+    const liveAlpha = baseOff ? 0 : tp.effAlpha;
+    setBadge(
+      "alpha-badge",
+      baseOff
+        ? "Muted"
+        : `α ${liveAlpha.toFixed(2)} · ${describeAlphaCharacter(liveAlpha)}`
+    );
+
+    let freqInfoText = "Muted · Max 25%";
+    if (!freqOff) {
+      if (st.sleep_frequency === "theta") freqInfoText = "5.5 Hz · Max 25%";
+      else if (st.sleep_frequency === "delta") freqInfoText = "2.5 Hz · Max 25%";
+      else if (st.sleep_frequency === "warm_drone") freqInfoText = "Drone · Max 25%";
+      else if (st.sleep_frequency === "auto_fade_ramp") freqInfoText = "45m Ramp · Max 25%";
+    }
+    setBadge("freq-mode-badge", freqInfoText);
+
+    // Per-section Amber Telemetry Nudge Pills & Section 4 Drift Info Pill
+    const showNudges = !driftOff && !st.random_override_active;
+    const warmthNudgePill = this.shadowRoot.querySelector('[data-role="warmth-nudge-pill"]');
+    if (warmthNudgePill) {
+      if (showNudges && !baseOff) {
+        const wDelta = Math.round(tp.warmthDelta);
+        const effW = Math.round(tp.effWarmth);
+        const sign = wDelta >= 0 ? "+" : "";
+        warmthNudgePill.textContent =
+          wDelta !== 0
+            ? `${sign}${wDelta}% → ${effW}%`
+            : st.base_type === "box_fan" || st.base_type === "noise_fan_blend"
+              ? `Fan ${tp.fanHzDelta >= 0 ? "+" : ""}${tp.fanHzDelta.toFixed(1)} Hz`
+              : `±0% → ${effW}%`;
+        warmthNudgePill.title = `Nightly Telemetry Nudge added to your ${baseWarmthPct}% Masking Warmth preset → ${effW}% effective tonight. Click for details.`;
+        warmthNudgePill.setAttribute("aria-label", warmthNudgePill.title);
+        warmthNudgePill.hidden = false;
+      } else {
+        warmthNudgePill.hidden = true;
+      }
+    }
+
+    const natureNudgePill = this.shadowRoot.querySelector('[data-role="nature-nudge-pill"]');
+    if (natureNudgePill) {
+      if (showNudges && activeNature.length > 0 && combinedNaturePct > 0) {
+        const nDelta = Math.round(tp.natureDelta);
+        const effN = Math.round(tp.effNatureMix);
+        const sign = nDelta >= 0 ? "+" : "";
+        natureNudgePill.textContent =
+          nDelta !== 0
+            ? `${sign}${nDelta}% → ${effN}%`
+            : activeNature.includes("ocean")
+              ? `Wave ${tp.oceanCycleDelta >= 0 ? "+" : ""}${tp.oceanCycleDelta.toFixed(1)}s`
+              : `±0% → ${effN}%`;
+        natureNudgePill.title = `Nightly Telemetry Nudge added to your ${combinedNaturePct}% Organic Nature preset → ${effN}% effective tonight. Click for details.`;
+        natureNudgePill.setAttribute("aria-label", natureNudgePill.title);
+        natureNudgePill.hidden = false;
+      } else {
+        natureNudgePill.hidden = true;
+      }
+    }
+
+    const freqNudgePill = this.shadowRoot.querySelector('[data-role="freq-nudge-pill"]');
+    if (freqNudgePill) {
+      if (showNudges && !freqOff) {
+        const cDelta = Math.round(tp.carrierHzDelta);
+        const sign = cDelta >= 0 ? "+" : "";
+        freqNudgePill.textContent = `Tone ${sign}${cDelta} Hz`;
+        freqNudgePill.title = `Nightly Telemetry Nudge shifts carrier tone to ${Math.round(tp.effCarrierHz)} Hz (${sign}${cDelta} Hz) while keeping your ${shownFreqPct.toFixed(1)}% level cap untouched. Click for details.`;
+        freqNudgePill.setAttribute("aria-label", freqNudgePill.title);
+        freqNudgePill.hidden = false;
+      } else {
+        freqNudgePill.hidden = true;
+      }
+    }
+
+    let driftSummaryLabel = "Exact Manual";
+    if (!driftOff) {
+      const wD = Math.round(tp.warmthDelta);
+      const nD = activeNature.length > 0 ? Math.round(tp.natureDelta) : 0;
+      const parts = [];
+      if (!baseOff && wD !== 0) parts.push(`Warm ${wD > 0 ? "+" : ""}${wD}%`);
+      if (activeNature.length > 0 && nD !== 0) parts.push(`Nat ${nD > 0 ? "+" : ""}${nD}%`);
+      driftSummaryLabel = parts.length > 0 ? parts.join(" · ") : "Seed Nudge";
+    }
+    setBadge("drift-info-badge", driftSummaryLabel);
+
+    // 4-Layer Sub-Title Legend Muted Flags
+    const leg1 = this.shadowRoot.querySelector('[data-role="legend-layer-1"]');
+    if (leg1) leg1.dataset.muted = String(baseOff);
+    const leg2 = this.shadowRoot.querySelector('[data-role="legend-layer-2"]');
+    if (leg2) leg2.dataset.muted = String(activeNature.length === 0 || combinedNaturePct <= 0);
+    const leg3 = this.shadowRoot.querySelector('[data-role="legend-layer-3"]');
+    if (leg3) leg3.dataset.muted = String(freqOff);
+    const leg4 = this.shadowRoot.querySelector('[data-role="legend-layer-4"]');
+    if (leg4) leg4.dataset.muted = String(driftOff);
+
+    // Watchdog Pill
     const isAggressive = st.watchdog_mode === "aggressive";
     const watchdogLabel = isAggressive ? "Aggressive" : "Strict";
-    setBadge("warmth-badge", `${Math.round(Number(st.warmth) || 0)}%`);
-    setBadge("alpha-badge", `α ${Number(st.noise_alpha ?? 1.43).toFixed(2)}`);
-    setBadge("nature-badge", `${Math.round(Number(st.nature_mix) || 0)}%`);
-    setBadge("nature-layer-badge", natureChoice ? natureChoice.label : "Ocean");
-
-    const leg2 = this.shadowRoot.querySelector('[data-role="legend-layer-2"]');
-    if (leg2) {
-      leg2.dataset.muted = String(st.nature_layer === "none" || (Number(st.nature_mix) || 0) <= 0);
-    }
-    const leg3 = this.shadowRoot.querySelector('[data-role="legend-layer-3"]');
-    if (leg3) {
-      leg3.dataset.muted = String(
-        st.sleep_frequency === "off" || (Number(st.frequency_level) || 0) <= 0
-      );
-    }
-    setBadge("drift-badge", `${Math.round(Number(st.telemetry_drift) || 0)}%`);
-    setBadge("freq-badge", `${Number(st.frequency_level || 0).toFixed(1)}%`);
     setBadge("watchdog-badge", watchdogLabel);
-    setBadge("watchdog-tip-mode", watchdogLabel);
-
     const watchdogPill = this.shadowRoot.querySelector('[data-role="watchdog-pill"]');
     if (watchdogPill) {
       const tipSummary = isAggressive
@@ -3871,6 +5460,7 @@ class AetherNoiseCard extends HTMLElement {
       watchdogPill.setAttribute("aria-label", tipSummary);
     }
 
+    // Diagnostics Strip
     setBadge("diag-seed", `Seed: ${st.daily_seed ? `#${st.daily_seed}` : "Auto"}`);
     setBadge(
       "diag-buffer",
@@ -3881,25 +5471,15 @@ class AetherNoiseCard extends HTMLElement {
     setBadge("diag-reconnects", `Reconnects: ${Number(st.watchdog_reconnects) || 0}`);
 
     const previewBtn = this.shadowRoot.querySelector('[data-role="preview-btn"]');
-    if (previewBtn) {
-      previewBtn.disabled = locked;
-    }
+    if (previewBtn) previewBtn.disabled = locked;
     const rerollBtn = this.shadowRoot.querySelector('[data-role="reroll-btn"]');
-    if (rerollBtn) {
-      rerollBtn.disabled = locked;
-    }
+    if (rerollBtn) rerollBtn.disabled = locked;
     const startBtn = this.shadowRoot.querySelector('[data-role="start-btn"]');
-    if (startBtn) {
-      startBtn.disabled = locked;
-    }
+    if (startBtn) startBtn.disabled = locked;
     const randomBtn = this.shadowRoot.querySelector('[data-role="random-btn"]');
-    if (randomBtn) {
-      randomBtn.disabled = locked;
-    }
+    if (randomBtn) randomBtn.disabled = locked;
     const stopAllBtn = this.shadowRoot.querySelector('[data-role="stop-all-btn"]');
-    if (stopAllBtn) {
-      stopAllBtn.disabled = locked || !st.is_broadcasting;
-    }
+    if (stopAllBtn) stopAllBtn.disabled = locked || !st.is_broadcasting;
 
     this._renderSubscriberChips();
   }
@@ -4029,6 +5609,7 @@ class AetherNoiseCard extends HTMLElement {
     const updated = event.detail?.config;
     if (!updated || typeof updated !== "object") return;
 
+    const prevAllowBlend = Boolean(this._config?.allow_layer_blending);
     const cardId = this._config?.card_id || updated.card_id || "default";
     const isAdmin = this._hass?.user?.is_admin === true;
     const currentlyLocked = this._isEffectiveAdminLocked();
@@ -4064,7 +5645,22 @@ class AetherNoiseCard extends HTMLElement {
       };
     }
 
+    // If multi-sound layer blending was toggled off while multiple nature layers were active, collapse to primary
+    if (prevAllowBlend && !this._config.allow_layer_blending) {
+      const activeNature = getActiveNatureLayers(this._station);
+      if (activeNature.length > 1) {
+        const primary = activeNature[0];
+        const levels = getNormalizedNatureLevels(this._station);
+        this._queueMixerPatch({
+          nature_layer: primary,
+          nature_layers: [primary],
+          nature_mix: levels[primary] ?? 35,
+        });
+      }
+    }
+
     this._applyConfigToView();
+    this._syncControlsFromStation();
     this._syncAdminLockUi();
 
     const now = Date.now();
@@ -4190,6 +5786,7 @@ class AetherNoiseCard extends HTMLElement {
           liveEditor.setConfig(this._config);
         }
         this._applyConfigToView();
+        this._syncControlsFromStation();
         this._syncAdminLockUi();
       }
     } catch (_) {
@@ -4234,6 +5831,7 @@ class AetherNoiseCard extends HTMLElement {
         layer1: "#0288d1",
         layer2: "#00897b",
         layer3: "#8e24aa",
+        layer4: "#ef6c00",
       };
     }
     const cs = window.getComputedStyle(this);
@@ -4254,6 +5852,7 @@ class AetherNoiseCard extends HTMLElement {
       layer1: isDark ? "#29b6f6" : "#0288d1",
       layer2: isDark ? "#00e676" : "#00897b",
       layer3: isDark ? "#e040fb" : "#8e24aa",
+      layer4: isDark ? "#ffb300" : "#ef6c00",
     };
   }
 
@@ -4277,8 +5876,12 @@ class AetherNoiseCard extends HTMLElement {
     }
 
     const visWrap = this.shadowRoot.querySelector('[data-role="visualizer-wrap"]');
+    const legendBar = this.shadowRoot.querySelector('[data-role="legend-bar"]');
     if (visWrap) {
       visWrap.hidden = !this._config.show_visualizer;
+    }
+    if (legendBar) {
+      legendBar.hidden = !this._config.show_visualizer;
     }
 
     const diagStrip = this.shadowRoot.querySelector('[data-role="diag-strip"]');
@@ -4288,6 +5891,7 @@ class AetherNoiseCard extends HTMLElement {
 
     this._syncDefaultSpeakerFromConfig();
     this._syncSpeakerSelectOptions();
+    this._syncControlsFromStation();
     this._syncAdminLockUi();
 
     this._cachedThemeColors = this._readThemeColors();
@@ -4305,7 +5909,7 @@ class AetherNoiseCard extends HTMLElement {
       const rect = visWrap.getBoundingClientRect();
       const dpr = Math.min((typeof window !== "undefined" ? window.devicePixelRatio : 1) || 1, 2);
       const width = Math.max(1, Math.floor((rect.width || 300) * dpr));
-      const height = Math.max(1, Math.floor((rect.height || 66) * dpr));
+      const height = Math.max(1, Math.floor((rect.height || 60) * dpr));
       if (canvas.width !== width || canvas.height !== height) {
         canvas.width = width;
         canvas.height = height;
@@ -4350,6 +5954,53 @@ class AetherNoiseCard extends HTMLElement {
     }
   }
 
+  _sampleNatureWaveformOffset(source, intensityNorm, u, ph, h) {
+    const nAmp = h * (0.03 + 0.22 * intensityNorm);
+    if (source === "ocean") {
+      // Slower, deeper heavy surf waves as intensityNorm increases
+      const cycles = 3.5 - 0.85 * intensityNorm;
+      const speed = 1.15 - 0.25 * intensityNorm;
+      const theta = u * Math.PI * cycles - ph * speed;
+      const skewed = Math.sin(theta + (0.45 + 0.25 * intensityNorm) * Math.sin(theta));
+      const foam =
+        Math.pow(Math.max(0, skewed), 2.3) *
+        Math.sin(u * 74 - ph * 4.8) *
+        (0.12 + 0.16 * intensityNorm);
+      return -(skewed * 0.85 + foam) * nAmp;
+    }
+    if (source === "rain") {
+      // Fine sparse ripples at low % -> dense driving rain pattern at 100%
+      const shower = Math.sin(u * Math.PI * 2.4 - ph * 0.7) * 0.22;
+      const d1 = Math.sin(u * (36 + 30 * intensityNorm) + ph * (4.0 + 2.0 * intensityNorm)) * 0.36;
+      const d2 = Math.cos(u * (72 + 38 * intensityNorm) - ph * (5.2 + 2.4 * intensityNorm)) * 0.28;
+      const d3 =
+        intensityNorm > 0.25
+          ? Math.sin(u * 145 + ph * 8.4) * (0.24 * intensityNorm)
+          : 0;
+      return (shower + d1 + d2 + d3) * nAmp;
+    }
+    if (source === "thunder") {
+      // Deep rolling cloud swells (no sharp spikes)
+      const rumbleEnv = Math.pow(
+        0.5 + 0.5 * Math.sin(ph * (0.45 + 0.25 * intensityNorm) - u * 1.9),
+        3.4 - 0.9 * intensityNorm
+      );
+      const roll =
+        Math.sin(u * Math.PI * (3.6 + 1.8 * intensityNorm) + ph * 1.9) * 0.68 +
+        Math.cos(u * Math.PI * 7.2 - ph * 1.3) * 0.32;
+      return roll * (0.22 + 0.78 * rumbleEnv) * nAmp * 1.15;
+    }
+    if (source === "wind") {
+      const gustEnv = Math.pow(
+        0.5 + 0.5 * Math.sin(u * Math.PI * (1.8 + 0.7 * intensityNorm) - ph * 0.88),
+        1.65
+      );
+      const sweepPhase = u * Math.PI * (2.6 + (2.2 + 3.0 * intensityNorm) * gustEnv) - ph * 1.6;
+      return Math.sin(sweepPhase) * (0.16 + 0.88 * gustEnv) * nAmp;
+    }
+    return 0;
+  }
+
   _renderVisualizerFrame(dt) {
     if (!this._config.show_visualizer) return;
     const canvas = this.shadowRoot?.querySelector('[data-role="canvas"]');
@@ -4366,30 +6017,40 @@ class AetherNoiseCard extends HTMLElement {
     const hlLayer = nowMs < (this._highlightUntil || 0) ? this._highlightLayer : 0;
 
     const st = this._station || DEFAULT_STATION_STATE;
+    const tp = computeLiveTelemetryPreview(st);
     const playing = Boolean(st.is_broadcasting || this._previewPlaying);
     const energized = playing || hlLayer > 0;
     const speed = playing ? 1.55 : hlLayer > 0 ? 1.15 : 0.42;
     this._wavePhase = (this._wavePhase + dt * speed) % (Math.PI * 240);
 
     const w = canvas.width || 300;
-    const h = canvas.height || 66;
-    const dpr = Math.max(1, h / 66);
-    const { bg, muted, isDark, layer1, layer2, layer3 } = this._cachedThemeColors;
+    const h = canvas.height || 60;
+    const dpr = Math.max(1, h / 60);
+    const { bg, isDark, layer1, layer2, layer3, layer4 } = this._cachedThemeColors;
 
     ctx.clearRect(0, 0, w, h);
     ctx.fillStyle = bg;
     ctx.fillRect(0, 0, w, h);
 
-    const warmthNorm = Math.max(0, Math.min(1, (Number(st.warmth) ?? 65) / 100));
-    const driftNorm = Math.max(0, Math.min(1, (Number(st.telemetry_drift) ?? 40) / 100));
-    const natureOff = st.nature_layer === "none" || (Number(st.nature_mix) || 0) <= 0;
-    const natureNorm = natureOff
+    const baseOff = st.base_type === "none";
+    const warmthNorm = clampNum(tp.effWarmth / 100, 0, 1);
+    const driftNorm = clampNum((Number(st.telemetry_drift) ?? 40) / 100, 0, 1);
+    const driftOff = driftNorm <= 0.001;
+
+    const activeNature = getActiveNatureLayers(st);
+    const natureLevels = getNormalizedNatureLevels(st);
+    const weightedNature = activeNature
+      .map((k) => [k, clampNum((natureLevels[k] ?? 35) / 100, 0, 1)])
+      .filter(([, wVal]) => wVal > 0.005);
+    const natureOff = weightedNature.length === 0;
+    const maxNatureNorm = natureOff
       ? 0
-      : Math.max(0, Math.min(1, (Number(st.nature_mix) ?? 35) / 100));
+      : Math.max(...weightedNature.map(([, wVal]) => wVal));
+
     const freqOff = st.sleep_frequency === "off" || (Number(st.frequency_level) || 0) <= 0;
     const freqNorm = freqOff
       ? 0
-      : Math.max(0, Math.min(1, (Number(st.frequency_level) ?? 0) / 25));
+      : clampNum((Number(st.frequency_level) ?? 0) / 25, 0, 1);
 
     const steps = 96;
     const ph = this._wavePhase;
@@ -4397,77 +6058,134 @@ class AetherNoiseCard extends HTMLElement {
     ctx.lineCap = "round";
 
     // =========================================================================
-    // LAYER 1 (Cyan): Base Masking Bed — Warmth spectral slope + Fan harmonics
+    // LAYER 1 (Cyan): 1. Masking — Warmth spectral slope + Fan harmonics
     // =========================================================================
-    const yBaseCenter = h * 0.72;
-    // As Nature Mix approaches 100%, Layer 1 gently yields headroom just like equal-power DSP
-    const baseMixWeight = natureOff ? 1.0 : 0.35 + 0.65 * Math.cos(natureNorm * Math.PI * 0.5);
-    const baseAmp =
-      h * (0.09 + 0.14 * warmthNorm) * baseMixWeight * (energized ? 1.0 : 0.78);
-    // Low warmth (0%) = bright dense high-frequency texture; High warmth (100%) = wide smooth bass rollers
-    const baseCycles = 5.2 - 3.5 * warmthNorm;
-    const brightJitterAmp = h * 0.045 * (1.0 - warmthNorm) * baseMixWeight;
-    const hasFan = st.base_type === "box_fan" || st.base_type === "noise_fan_blend";
-    const fanScale = st.base_type === "box_fan" ? 1.0 : st.base_type === "noise_fan_blend" ? 0.6 : 0.0;
-    const driftShift = Math.sin(ph * 0.31) * driftNorm * 1.35;
-
-    const l1Points = new Array(steps + 1);
-    for (let i = 0; i <= steps; i++) {
-      const u = i / steps;
-      const x = u * w;
-      const mainRoll =
-        Math.sin(u * Math.PI * baseCycles + ph * 0.95 + driftShift) * baseAmp +
-        Math.cos(u * Math.PI * (baseCycles * 1.7) - ph * 0.62) * (baseAmp * 0.32 * (0.4 + driftNorm));
-      const trebleGrain =
-        brightJitterAmp > 0.05
-          ? (Math.sin(u * 68 + ph * 4.4) * 0.6 + Math.cos(u * 113 - ph * 5.7) * 0.4) *
-            brightJitterAmp
-          : 0;
-      const fanBlade = hasFan
-        ? (Math.sin(u * 34 + ph * 3.6) * 0.68 + Math.sin(u * 68 + ph * 7.2 + 0.5) * 0.32) *
-          h *
-          0.058 *
-          fanScale *
-          baseMixWeight
-        : 0;
-      const y = Math.max(h * 0.16, Math.min(h * 0.96, yBaseCenter + mainRoll + trebleGrain + fanBlade));
-      l1Points[i] = [x, y];
-    }
-
+    const yBaseCenter = h * 0.76;
     ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(0, h);
-    for (let i = 0; i <= steps; i++) {
-      ctx.lineTo(l1Points[i][0], l1Points[i][1]);
-    }
-    ctx.lineTo(w, h);
-    ctx.closePath();
-    const grad1 = ctx.createLinearGradient(0, h * 0.35, 0, h);
-    grad1.addColorStop(0, layer1);
-    grad1.addColorStop(1, "rgba(0, 0, 0, 0)");
-    ctx.fillStyle = grad1;
-    ctx.globalAlpha = hlLayer === 1 ? 0.36 : energized ? 0.25 : 0.16;
-    ctx.fill();
+    if (baseOff) {
+      ctx.beginPath();
+      ctx.setLineDash([4 * dpr, 5 * dpr]);
+      ctx.moveTo(0, yBaseCenter);
+      ctx.lineTo(w, yBaseCenter);
+      ctx.strokeStyle = layer1;
+      ctx.globalAlpha = isDark ? 0.28 : 0.24;
+      ctx.lineWidth = 1.2 * dpr;
+      ctx.stroke();
+    } else {
+      const baseMixWeight = natureOff ? 1.0 : 0.35 + 0.65 * Math.cos(maxNatureNorm * Math.PI * 0.5);
+      const baseAmp =
+        h * (0.08 + 0.13 * warmthNorm) * baseMixWeight * (energized ? 1.0 : 0.78);
+      const baseCycles = 5.2 - 3.5 * warmthNorm;
+      const brightJitterAmp = h * 0.042 * (1.0 - warmthNorm) * baseMixWeight;
+      const hasFan = st.base_type === "box_fan" || st.base_type === "noise_fan_blend";
+      const fanMixNorm = clampNum((Number(st.fan_mix) ?? 50) / 100, 0, 1);
+      const fanScale =
+        st.base_type === "box_fan"
+          ? 1.0
+          : st.base_type === "noise_fan_blend"
+            ? 0.25 + 0.75 * fanMixNorm
+            : 0.0;
+      const driftShift = Math.sin(ph * 0.31) * driftNorm * 1.35;
 
-    ctx.beginPath();
-    for (let i = 0; i <= steps; i++) {
-      if (i === 0) ctx.moveTo(l1Points[i][0], l1Points[i][1]);
-      else ctx.lineTo(l1Points[i][0], l1Points[i][1]);
+      const l1Points = new Array(steps + 1);
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const x = u * w;
+        const mainRoll =
+          Math.sin(u * Math.PI * baseCycles + ph * 0.95 + driftShift) * baseAmp +
+          Math.cos(u * Math.PI * (baseCycles * 1.7) - ph * 0.62) * (baseAmp * 0.32 * (0.4 + driftNorm));
+        const trebleGrain =
+          brightJitterAmp > 0.05
+            ? (Math.sin(u * 68 + ph * 4.4) * 0.6 + Math.cos(u * 113 - ph * 5.7) * 0.4) *
+              brightJitterAmp
+            : 0;
+        const fanBlade = hasFan
+          ? (Math.sin(u * 34 + ph * 3.6) * 0.68 + Math.sin(u * 68 + ph * 7.2 + 0.5) * 0.32) *
+            h *
+            0.055 *
+            fanScale *
+            baseMixWeight
+          : 0;
+        const y = Math.max(h * 0.18, Math.min(h * 0.96, yBaseCenter + mainRoll + trebleGrain + fanBlade));
+        l1Points[i] = [x, y];
+      }
+
+      ctx.beginPath();
+      ctx.moveTo(0, h);
+      for (let i = 0; i <= steps; i++) {
+        ctx.lineTo(l1Points[i][0], l1Points[i][1]);
+      }
+      ctx.lineTo(w, h);
+      ctx.closePath();
+      const grad1 = ctx.createLinearGradient(0, h * 0.38, 0, h);
+      grad1.addColorStop(0, layer1);
+      grad1.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = grad1;
+      ctx.globalAlpha = hlLayer === 1 ? 0.36 : energized ? 0.24 : 0.16;
+      ctx.fill();
+
+      ctx.beginPath();
+      for (let i = 0; i <= steps; i++) {
+        if (i === 0) ctx.moveTo(l1Points[i][0], l1Points[i][1]);
+        else ctx.lineTo(l1Points[i][0], l1Points[i][1]);
+      }
+      ctx.strokeStyle = layer1;
+      ctx.globalAlpha = hlLayer === 1 ? 1.0 : energized ? 0.92 : 0.72;
+      ctx.lineWidth = (hlLayer === 1 ? 2.9 : 2.1) * dpr;
+      if (hlLayer === 1) {
+        ctx.shadowColor = layer1;
+        ctx.shadowBlur = 8 * dpr;
+      }
+      ctx.stroke();
     }
-    ctx.strokeStyle = layer1;
-    ctx.globalAlpha = hlLayer === 1 ? 1.0 : energized ? 0.92 : 0.72;
-    ctx.lineWidth = (hlLayer === 1 ? 3.0 : 2.15) * dpr;
-    if (hlLayer === 1) {
-      ctx.shadowColor = layer1;
-      ctx.shadowBlur = 8 * dpr;
-    }
-    ctx.stroke();
     ctx.restore();
 
     // =========================================================================
-    // LAYER 2 (Emerald): Organic Nature — Ocean Surf, Rain Patter, Thunder, Wind
+    // LAYER 4 (Amber): 4. Telemetry Drift — Seed-Shaped Nightly Modulation Band
     // =========================================================================
-    const yNatureCenter = h * 0.52;
+    const yDriftCenter = h * 0.61;
+    ctx.save();
+    if (driftOff) {
+      ctx.beginPath();
+      ctx.setLineDash([3 * dpr, 6 * dpr]);
+      ctx.moveTo(0, yDriftCenter);
+      ctx.lineTo(w, yDriftCenter);
+      ctx.strokeStyle = layer4;
+      ctx.globalAlpha = isDark ? 0.24 : 0.2;
+      ctx.lineWidth = 1.1 * dpr;
+      ctx.stroke();
+    } else {
+      const dAmp = h * (0.03 + 0.13 * driftNorm) * (energized ? 1.0 : 0.85);
+      const sPhase1 = tp.u1 * Math.PI;
+      const sPhase2 = tp.u2 * Math.PI;
+      const sCycles = 2.6 + Math.abs(tp.u3) * 2.2;
+      ctx.beginPath();
+      ctx.setLineDash([5 * dpr, 3.5 * dpr]);
+      for (let i = 0; i <= steps; i++) {
+        const u = i / steps;
+        const x = u * w;
+        const wave =
+          Math.sin(u * Math.PI * sCycles + ph * 0.65 + sPhase1) * 0.68 +
+          Math.cos(u * Math.PI * (sCycles * 1.85) - ph * 0.44 + sPhase2) * 0.32;
+        const y = Math.max(h * 0.12, Math.min(h * 0.94, yDriftCenter + wave * dAmp));
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = layer4;
+      ctx.globalAlpha = hlLayer === 4 ? 1.0 : energized ? 0.88 : 0.68;
+      ctx.lineWidth = (hlLayer === 4 ? 2.8 : 1.85) * dpr;
+      if (hlLayer === 4) {
+        ctx.shadowColor = layer4;
+        ctx.shadowBlur = 8 * dpr;
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+
+    // =========================================================================
+    // LAYER 2 (Emerald): 2. Organic Nature — Progressive Single & Blended Trace
+    // =========================================================================
+    const yNatureCenter = h * 0.45;
     ctx.save();
     if (natureOff) {
       ctx.beginPath();
@@ -4479,48 +6197,29 @@ class AetherNoiseCard extends HTMLElement {
       ctx.lineWidth = 1.2 * dpr;
       ctx.stroke();
     } else {
-      const nAmp = h * (0.04 + 0.23 * natureNorm) * (energized ? 1.0 : 0.82);
-      const nMode = st.nature_layer;
+      const sumSq = weightedNature.reduce((acc, [, wVal]) => acc + wVal * wVal, 0);
+      const rmsNorm = Math.sqrt(Math.max(1e-6, sumSq));
+      const energyScale = energized ? 1.0 : 0.82;
+
       ctx.beginPath();
       for (let i = 0; i <= steps; i++) {
         const u = i / steps;
         const x = u * w;
-        let offset = 0;
-        if (nMode === "ocean") {
-          // Steep breaking surf crests + long receding beach troughs
-          const theta = u * Math.PI * 3.2 - ph * 1.05;
-          const skewed = Math.sin(theta + 0.62 * Math.sin(theta));
-          const foam = Math.pow(Math.max(0, skewed), 2.4) * Math.sin(u * 74 - ph * 4.8) * 0.22;
-          offset = -(skewed * 0.85 + foam) * nAmp;
-        } else if (nMode === "rain" || nMode === "rain_thunder") {
-          // Lively multi-droplet pitter-patter ripples (+ rolling low thunder swell)
-          const shower = Math.sin(u * Math.PI * 2.4 - ph * 0.7) * 0.25;
-          const drops =
-            Math.sin(u * 58 + ph * 5.2) * 0.36 +
-            Math.cos(u * 97 - ph * 6.9) * 0.28 +
-            Math.sin(u * 141 + ph * 8.3) * 0.18;
-          let thunder = 0;
-          if (nMode === "rain_thunder") {
-            const rumbleEnv = Math.pow(0.5 + 0.5 * Math.sin(ph * 0.55 - u * 1.8), 4.0);
-            thunder = Math.sin(u * Math.PI * 5.0 + ph * 2.3) * rumbleEnv * 0.68;
-          }
-          offset = (shower + drops + thunder) * nAmp;
-        } else if (nMode === "wind") {
-          // Sweeping variable-frequency resonant wind gusts with calm valleys
-          const gustEnv = Math.pow(
-            0.5 + 0.5 * Math.sin(u * Math.PI * 2.1 - ph * 0.88),
-            1.7
-          );
-          const sweepPhase = u * Math.PI * (3.0 + 4.5 * gustEnv) - ph * 1.65;
-          offset = Math.sin(sweepPhase) * (0.18 + 0.88 * gustEnv) * nAmp;
+        let combinedOffset = 0;
+        for (const [src, wVal] of weightedNature) {
+          const sig = this._sampleNatureWaveformOffset(src, wVal, u, ph, h);
+          combinedOffset += (sig * wVal) / rmsNorm;
         }
-        const y = Math.max(h * 0.1, Math.min(h * 0.94, yNatureCenter + offset));
+        const y = Math.max(
+          h * 0.08,
+          Math.min(h * 0.94, yNatureCenter + combinedOffset * energyScale)
+        );
         if (i === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
       ctx.strokeStyle = layer2;
       ctx.globalAlpha = hlLayer === 2 ? 1.0 : energized ? 0.94 : 0.76;
-      ctx.lineWidth = (hlLayer === 2 ? 3.1 : 2.25) * dpr;
+      ctx.lineWidth = (hlLayer === 2 ? 3.0 : 2.2) * dpr;
       if (hlLayer === 2) {
         ctx.shadowColor = layer2;
         ctx.shadowBlur = 8 * dpr;
@@ -4530,9 +6229,9 @@ class AetherNoiseCard extends HTMLElement {
     ctx.restore();
 
     // =========================================================================
-    // LAYER 3 (Violet-Magenta): Monaural Sleep Frequency (Hard-Capped <= 25%)
+    // LAYER 3 (Violet-Magenta): 3. Monaural Frequency (Hard-Capped <= 25%)
     // =========================================================================
-    const yFreqCenter = h * 0.28;
+    const yFreqCenter = h * 0.24;
     ctx.save();
     if (freqOff) {
       ctx.beginPath();
@@ -4544,11 +6243,10 @@ class AetherNoiseCard extends HTMLElement {
       ctx.lineWidth = 1.15 * dpr;
       ctx.stroke();
     } else {
-      const fAmp = h * (0.03 + 0.16 * freqNorm) * (energized ? 1.0 : 0.84);
+      const fAmp = h * (0.03 + 0.15 * freqNorm) * (energized ? 1.0 : 0.84);
       const fMode = st.sleep_frequency;
 
       if (fMode === "warm_drone") {
-        // Dual-harmonic fifth chord ribbon (1x carrier + 1.5x fifth harmonic)
         for (const [mult, alphaMul, wMul] of [
           [1.0, 1.0, 1.0],
           [1.5, 0.52, 0.7],
@@ -4565,7 +6263,7 @@ class AetherNoiseCard extends HTMLElement {
           }
           ctx.strokeStyle = layer3;
           ctx.globalAlpha = (hlLayer === 3 ? 1.0 : energized ? 0.92 : 0.74) * alphaMul;
-          ctx.lineWidth = (hlLayer === 3 ? 2.9 : 2.1) * wMul * dpr;
+          ctx.lineWidth = (hlLayer === 3 ? 2.8 : 2.05) * wMul * dpr;
           if (hlLayer === 3 && mult === 1.0) {
             ctx.shadowColor = layer3;
             ctx.shadowBlur = 8 * dpr;
@@ -4579,15 +6277,12 @@ class AetherNoiseCard extends HTMLElement {
           const x = u * w;
           let offset = 0;
           if (fMode === "theta") {
-            // Faster 5.5 Hz rhythmic monaural wave train
             const beat = 0.55 + 0.45 * Math.sin(u * Math.PI * 11.0 - ph * 2.6);
             offset = Math.sin(u * Math.PI * 22.0 + ph * 3.1) * beat * fAmp;
           } else if (fMode === "delta") {
-            // Slower, wider 2.5 Hz deep-sleep monaural pulse
             const beat = 0.5 + 0.5 * Math.sin(u * Math.PI * 5.0 - ph * 1.25);
             offset = Math.sin(u * Math.PI * 10.0 + ph * 1.6) * beat * fAmp;
           } else if (fMode === "auto_fade_ramp") {
-            // Left-to-right 45m glide from Theta -> Delta -> smooth cosine fade to silence
             const fadeEnv = u < 0.72 ? 1.0 : 0.5 * (1.0 + Math.cos((Math.PI * (u - 0.72)) / 0.28));
             const localCycles = 16.0 - 10.0 * u;
             offset = Math.sin(u * Math.PI * localCycles - ph * 1.9) * fadeEnv * fAmp;
@@ -4600,7 +6295,7 @@ class AetherNoiseCard extends HTMLElement {
         }
         ctx.strokeStyle = layer3;
         ctx.globalAlpha = hlLayer === 3 ? 1.0 : energized ? 0.94 : 0.76;
-        ctx.lineWidth = (hlLayer === 3 ? 3.0 : 2.15) * dpr;
+        ctx.lineWidth = (hlLayer === 3 ? 2.9 : 2.1) * dpr;
         if (hlLayer === 3) {
           ctx.shadowColor = layer3;
           ctx.shadowBlur = 8 * dpr;

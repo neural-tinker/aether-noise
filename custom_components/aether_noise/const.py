@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import Final
 
 DOMAIN: Final = "aether_noise"
-VERSION: Final = "1.0.3"
+VERSION: Final = "1.0.4"
 CARD_SLUG: Final = "aether-noise"
 STATION_TITLE: Final = "Aether Noise"
 
@@ -52,6 +52,9 @@ MAX_WARMTH: Final = 100.0
 MIN_ALPHA: Final = 0.0
 MAX_ALPHA: Final = 2.2
 
+MIN_FAN_MIX: Final = 0.0
+MAX_FAN_MIX: Final = 100.0
+
 MIN_NATURE_MIX: Final = 0.0
 MAX_NATURE_MIX: Final = 100.0
 
@@ -88,8 +91,9 @@ ABNORMAL_HTTP_DROP_GRACE_SECONDS: Final = 1.5
 
 
 class BaseType(StrEnum):
-    """Primary masking bed layer types."""
+    """Primary masking layer types."""
 
+    NONE = "none"
     COLORED_NOISE = "colored_noise"
     BOX_FAN = "box_fan"
     NOISE_FAN_BLEND = "noise_fan_blend"
@@ -101,7 +105,7 @@ class NatureLayer(StrEnum):
     NONE = "none"
     OCEAN = "ocean"
     RAIN = "rain"
-    RAIN_THUNDER = "rain_thunder"
+    THUNDER = "thunder"
     WIND = "wind"
 
 
@@ -140,6 +144,15 @@ class SubscriberState(StrEnum):
 
 BASE_TYPE_OPTIONS: Final[list[str]] = [item.value for item in BaseType]
 NATURE_LAYER_OPTIONS: Final[list[str]] = [item.value for item in NatureLayer]
+ACTIVE_NATURE_SOURCES: Final[tuple[str, ...]] = (
+    NatureLayer.OCEAN.value,
+    NatureLayer.RAIN.value,
+    NatureLayer.THUNDER.value,
+    NatureLayer.WIND.value,
+)
+LEGACY_NATURE_ALIASES: Final[dict[str, str]] = {
+    "rain_thunder": NatureLayer.THUNDER.value,
+}
 SLEEP_FREQUENCY_OPTIONS: Final[list[str]] = [item.value for item in SleepFrequency]
 WATCHDOG_MODE_OPTIONS: Final[list[str]] = [item.value for item in WatchdogMode]
 
@@ -152,7 +165,10 @@ CONF_INTERNAL_URL_OVERRIDE: Final = "internal_url_override"
 
 CONF_BASE_TYPE: Final = "base_type"
 CONF_WARMTH: Final = "warmth"
+CONF_FAN_MIX: Final = "fan_mix"
 CONF_NATURE_LAYER: Final = "nature_layer"
+CONF_NATURE_LAYERS: Final = "nature_layers"
+CONF_NATURE_LEVELS: Final = "nature_levels"
 CONF_NATURE_MIX: Final = "nature_mix"
 CONF_SLEEP_FREQUENCY: Final = "sleep_frequency"
 CONF_FREQUENCY_LEVEL: Final = "frequency_level"
@@ -178,8 +194,15 @@ ATTR_TELEMETRY_DRIFT: Final = "telemetry_drift"
 # Suggested Defaults
 DEFAULT_BASE_TYPE: Final = "colored_noise"
 DEFAULT_WARMTH: Final = 65.0
+DEFAULT_FAN_MIX: Final = 50.0
 DEFAULT_NATURE_LAYER: Final = "ocean"
 DEFAULT_NATURE_MIX: Final = 35.0
+DEFAULT_NATURE_LEVELS: Final[dict[str, float]] = {
+    "ocean": 35.0,
+    "rain": 50.0,
+    "thunder": 35.0,
+    "wind": 35.0,
+}
 DEFAULT_SLEEP_FREQUENCY: Final = "off"
 DEFAULT_FREQUENCY_LEVEL: Final = 15.0
 DEFAULT_TELEMETRY_DRIFT: Final = 40.0
@@ -193,7 +216,10 @@ DEFAULT_MAX_SUBSCRIBERS: Final = 6
 DEFAULT_STATION_SETTINGS: Final[dict[str, object]] = {
     "base_type": DEFAULT_BASE_TYPE,
     "warmth": DEFAULT_WARMTH,
+    "fan_mix": DEFAULT_FAN_MIX,
     "nature_layer": DEFAULT_NATURE_LAYER,
+    "nature_layers": [DEFAULT_NATURE_LAYER],
+    "nature_levels": dict(DEFAULT_NATURE_LEVELS),
     "nature_mix": DEFAULT_NATURE_MIX,
     "sleep_frequency": DEFAULT_SLEEP_FREQUENCY,
     "frequency_level": DEFAULT_FREQUENCY_LEVEL,
@@ -222,7 +248,10 @@ DEFAULT_STATE: Final[dict[str, object]] = {
         "random_override_active": False,
         "base_type": DEFAULT_BASE_TYPE,
         "warmth": DEFAULT_WARMTH,
+        "fan_mix": DEFAULT_FAN_MIX,
         "nature_layer": DEFAULT_NATURE_LAYER,
+        "nature_layers": [DEFAULT_NATURE_LAYER],
+        "nature_levels": dict(DEFAULT_NATURE_LEVELS),
         "nature_mix": DEFAULT_NATURE_MIX,
         "sleep_frequency": DEFAULT_SLEEP_FREQUENCY,
         "frequency_level": DEFAULT_FREQUENCY_LEVEL,

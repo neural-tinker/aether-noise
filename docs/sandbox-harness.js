@@ -1996,24 +1996,64 @@ class FakePythonIntegrationBackend {
     };
     const cond = String(summary.weather_condition || "clear-night");
     const weatherWarmthNudge =
-      cond === "rainy" ? 6 : cond === "windy" ? 4 : cond === "busy-day" ? 9 : 0;
+      cond === "rainy" ? 6 : cond === "windy" ? 4 : cond === "busy-day" ? 9 : 1.6;
     const weatherNatureNudge =
-      cond === "rainy" ? 12 : cond === "windy" ? 8 : cond === "busy-day" ? 5 : 0;
+      cond === "rainy" ? 12 : cond === "windy" ? 8 : cond === "busy-day" ? 5 : 0.8;
     const scale = drift / 100;
-    const effWarmth = Math.max(0, Math.min(100, Number(st.warmth ?? 65) + weatherWarmthNudge * scale));
-    const effNatureMix = Math.max(0, Math.min(100, Number(st.nature_mix ?? 35) + weatherNatureNudge * scale));
+    const warmthNudgeApplied = Number((weatherWarmthNudge * scale).toFixed(1));
+    const natureNudgeApplied = Number((weatherNatureNudge * scale).toFixed(1));
+    const fanHzNudgeApplied = Number((((cond === "windy" ? 1.8 : 0.9) * scale)).toFixed(2));
+    const oceanCycleNudgeApplied = Number((((cond === "rainy" ? 1.1 : 0.35) * scale)).toFixed(2));
+    const carrierHzNudgeApplied = Number((((cond === "busy-day" ? -2.4 : 0.8) * scale)).toFixed(2));
+
+    summary.telemetry_drift = drift;
+    summary.warmth_nudge_applied = warmthNudgeApplied;
+    summary.nature_mix_nudge_applied = natureNudgeApplied;
+    summary.fan_hz_nudge_applied = fanHzNudgeApplied;
+    summary.ocean_cycle_nudge_applied = oceanCycleNudgeApplied;
+    summary.carrier_hz_nudge_applied = carrierHzNudgeApplied;
+    st.telemetry_summary = summary;
+
+    const rawLevels = st.nature_levels && typeof st.nature_levels === "object" ? st.nature_levels : null;
+    const levels = { ocean: 0, rain: 0, thunder: 0, wind: 0 };
+    if (rawLevels) {
+      for (const k of ["ocean", "rain", "thunder", "wind"]) {
+        levels[k] = Math.max(0, Math.min(100, Number(rawLevels[k] ?? 0)));
+      }
+      if (rawLevels.rain_thunder !== undefined && rawLevels.thunder === undefined) {
+        levels.thunder = Math.max(0, Math.min(100, Number(rawLevels.rain_thunder)));
+      }
+    } else if (st.nature_layer && st.nature_layer !== "none") {
+      const key = st.nature_layer === "rain_thunder" ? "thunder" : st.nature_layer;
+      if (key in levels) levels[key] = Math.max(0, Math.min(100, Number(st.nature_mix ?? 35)));
+    }
+    st.nature_levels = levels;
+    const effLevels = {};
+    for (const k of ["ocean", "rain", "thunder", "wind"]) {
+      effLevels[k] = levels[k] > 0 ? Number(Math.max(0, Math.min(100, levels[k] + natureNudgeApplied)).toFixed(1)) : 0;
+    }
+
+    const effWarmth = Math.max(0, Math.min(100, Number(st.warmth ?? 65) + warmthNudgeApplied));
+    const effNatureMix = Math.max(0, Math.min(100, Number(st.nature_mix ?? 35) + natureNudgeApplied));
     const effAlpha = Number((0.6 + (effWarmth / 100) * 1.25).toFixed(4));
     const baseSeed = Number(st.daily_seed || 20261214);
     st.noise_alpha = effAlpha;
+    st.fan_mix = Math.max(0, Math.min(100, Number(st.fan_mix ?? 50)));
     st.effective_params = {
       seed: baseSeed,
       base_type: st.base_type || "colored_noise",
       warmth: Number(effWarmth.toFixed(1)),
+      fan_mix: st.fan_mix,
       noise_alpha: effAlpha,
-      nature_layer: st.nature_layer || "ocean",
+      nature_layer: st.nature_layer === "rain_thunder" ? "thunder" : (st.nature_layer || "ocean"),
       nature_mix: Number(effNatureMix.toFixed(1)),
+      nature_levels: effLevels,
       sleep_frequency: st.sleep_frequency || "off",
       frequency_level: Math.max(0, Math.min(25, Number(st.frequency_level ?? 15))),
+      fan_fundamental_hz: Number((60.0 + fanHzNudgeApplied).toFixed(2)),
+      ocean_cycle_seconds: Number((12.0 + oceanCycleNudgeApplied).toFixed(2)),
+      carrier_hz: Number((124.0 + carrierHzNudgeApplied).toFixed(2)),
+      thunder_rate_per_min: Number((1.1 + (effLevels.thunder / 100) * 2.2).toFixed(2)),
     };
     return {
       seed: baseSeed,
@@ -2038,9 +2078,16 @@ class FakePythonIntegrationBackend {
       const pcm = new Float32Array(numSamples);
       const eff = st?.effective_params || st || {};
       const warmth = Math.max(0, Math.min(100, Number(eff.warmth ?? 65))) / 100;
-      const natureMix = Math.max(0, Math.min(100, Number(eff.nature_mix ?? 35))) / 100;
+      const fanMix = Math.max(0, Math.min(100, Number(eff.fan_mix ?? 50))) / 100;
       const baseType = String(eff.base_type || "colored_noise");
-      const natureLayer = String(eff.nature_layer || "ocean");
+      const effLevels = eff.nature_levels || {};
+      const oceanLvl = Math.max(0, Math.min(100, Number(effLevels.ocean ?? 0))) / 100;
+      const rainLvl = Math.max(0, Math.min(100, Number(effLevels.rain ?? 0))) / 100;
+      const thunderLvl = Math.max(0, Math.min(100, Number(effLevels.thunder ?? 0))) / 100;
+      const windLvl = Math.max(0, Math.min(100, Number(effLevels.wind ?? 0))) / 100;
+      const maxNature = Math.max(oceanLvl, rainLvl, thunderLvl, windLvl);
+      const rmsDenom = Math.sqrt(oceanLvl * oceanLvl + rainLvl * rainLvl + thunderLvl * thunderLvl + windLvl * windLvl) || 1;
+      const rmsScale = maxNature > 0 ? maxNature / rmsDenom : 0;
       const sleepFreq = String(eff.sleep_frequency || "off");
       const freqLevel = Math.max(0, Math.min(25, Number(eff.frequency_level ?? 15))) / 100;
 
@@ -2054,6 +2101,7 @@ class FakePythonIntegrationBackend {
       const lpCoeff = 0.04 + (1 - warmth) * 0.24;
       let lp = 0;
       let lp2 = 0;
+      let subLp = 0;
       const fanHz = 58 + (1 - warmth) * 14;
       const droneHz = sleepFreq === "delta" ? 110 : sleepFreq === "theta" ? 136 : 124;
       const beatHz = sleepFreq === "delta" ? 2.5 : sleepFreq === "theta" ? 5.5 : sleepFreq === "auto_fade_ramp" ? 4.0 : 0.6;
@@ -2063,24 +2111,32 @@ class FakePythonIntegrationBackend {
         const w = rand();
         lp += lpCoeff * (w - lp);
         lp2 += (lpCoeff * 0.6) * (lp - lp2);
-        let sample = lp2 * 1.45;
-        if (baseType === "box_fan" || baseType === "noise_fan") {
-          const fanWeight = baseType === "box_fan" ? 0.45 : 0.24;
+        subLp += 0.015 * (lp2 - subLp);
+        let sample = baseType === "none" ? 0 : lp2 * 1.45;
+        if (baseType === "box_fan" || baseType === "noise_fan_blend" || baseType === "noise_fan") {
+          const fanWeight = baseType === "box_fan" ? 0.55 : 0.15 + fanMix * 0.45;
           const hum = Math.sin(2 * Math.PI * fanHz * t) * 0.16 + Math.sin(2 * Math.PI * fanHz * 2 * t) * 0.06;
-          sample = sample * (1 - fanWeight * 0.3) + hum * fanWeight;
+          sample = sample * (1 - fanWeight * 0.35) + hum * fanWeight;
         }
-        if (natureLayer !== "none" && natureMix > 0) {
+        if (maxNature > 0) {
           let nat = 0;
-          if (natureLayer === "ocean") {
+          if (oceanLvl > 0) {
             const swell = 0.5 + 0.5 * Math.sin(2 * Math.PI * (t / durationSec));
-            nat = lp * (0.35 + 0.65 * swell);
-          } else if (natureLayer === "rain" || natureLayer === "rain_thunder") {
-            nat = (w * 0.35 + lp * 0.65) * 0.7;
-          } else if (natureLayer === "wind") {
-            const gust = 0.4 + 0.6 * (0.5 + 0.5 * Math.sin(2 * Math.PI * (t / durationSec) + 0.9));
-            nat = lp2 * 1.15 * gust;
+            nat += lp * (0.35 + 0.65 * swell) * oceanLvl;
           }
-          sample = sample * (1 - natureMix * 0.45) + nat * (natureMix * 0.85);
+          if (rainLvl > 0) {
+            nat += (w * 0.35 + lp * 0.65) * 0.7 * rainLvl;
+          }
+          if (thunderLvl > 0) {
+            const env = Math.exp(-Math.pow((t - durationSec * 0.52) / 0.55, 2));
+            nat += subLp * 2.2 * (0.2 + 0.8 * env) * thunderLvl;
+          }
+          if (windLvl > 0) {
+            const gust = 0.4 + 0.6 * (0.5 + 0.5 * Math.sin(2 * Math.PI * (t / durationSec) + 0.9));
+            nat += lp2 * 1.15 * gust * windLvl;
+          }
+          nat *= rmsScale;
+          sample = baseType === "none" ? nat * Math.sqrt(maxNature) : sample * (1 - maxNature * 0.45) + nat * 0.85;
         }
         if (sleepFreq !== "off" && freqLevel > 0) {
           const env = 0.5 + 0.5 * Math.sin(2 * Math.PI * beatHz * t);
@@ -2165,6 +2221,7 @@ class FakePythonIntegrationBackend {
       const allowed = [
         "base_type",
         "warmth",
+        "fan_mix",
         "nature_layer",
         "nature_mix",
         "sleep_frequency",
@@ -2177,12 +2234,36 @@ class FakePythonIntegrationBackend {
         if (payload[k] !== undefined) {
           if (k === "frequency_level") {
             st[k] = Math.max(0, Math.min(25, Number(payload[k])));
-          } else if (k === "warmth" || k === "nature_mix" || k === "telemetry_drift") {
+          } else if (k === "warmth" || k === "fan_mix" || k === "nature_mix" || k === "telemetry_drift") {
             st[k] = Math.max(0, Math.min(100, Number(payload[k])));
           } else {
             st[k] = payload[k];
           }
         }
+      }
+      if (payload.nature_levels && typeof payload.nature_levels === "object") {
+        const nextLevels = { ocean: 0, rain: 0, thunder: 0, wind: 0 };
+        for (const k of ["ocean", "rain", "thunder", "wind"]) {
+          nextLevels[k] = Math.max(0, Math.min(100, Number(payload.nature_levels[k] ?? 0)));
+        }
+        st.nature_levels = nextLevels;
+        const activeKeys = ["ocean", "rain", "thunder", "wind"].filter((k) => nextLevels[k] > 0);
+        if (activeKeys.length === 0) {
+          st.nature_layer = "none";
+          st.nature_mix = 0;
+        } else {
+          const topKey = activeKeys.reduce((a, b) => (nextLevels[b] > nextLevels[a] ? b : a), activeKeys[0]);
+          st.nature_layer = topKey;
+          st.nature_mix = nextLevels[topKey];
+        }
+      } else if (payload.nature_layer !== undefined || payload.nature_mix !== undefined) {
+        const layer = st.nature_layer === "rain_thunder" ? "thunder" : String(st.nature_layer || "none");
+        st.nature_layer = layer;
+        const nextLevels = { ocean: 0, rain: 0, thunder: 0, wind: 0 };
+        if (layer !== "none" && layer in nextLevels) {
+          nextLevels[layer] = Math.max(0, Math.min(100, Number(st.nature_mix ?? 35)));
+        }
+        st.nature_levels = nextLevels;
       }
       this._recomputeAetherStation();
     } else if (lowerAct === "reroll_seed" && this.state.station) {
@@ -2225,20 +2306,25 @@ class FakePythonIntegrationBackend {
           this._savedRandomMixer = {
             base_type: st.base_type,
             warmth: st.warmth,
+            fan_mix: st.fan_mix,
             nature_layer: st.nature_layer,
             nature_mix: st.nature_mix,
+            nature_levels: deepClone(st.nature_levels || { ocean: 35, rain: 0, thunder: 0, wind: 0 }),
             sleep_frequency: st.sleep_frequency,
             frequency_level: st.frequency_level,
             telemetry_drift: st.telemetry_drift,
           };
         }
-        const bases = ["colored_noise", "box_fan", "noise_fan"];
-        const natures = ["none", "ocean", "rain", "rain_thunder", "wind"];
+        const bases = ["colored_noise", "box_fan", "noise_fan_blend"];
+        const natures = ["none", "ocean", "rain", "thunder", "wind"];
         const freqs = ["off", "theta", "delta", "warm_drone", "auto_fade_ramp"];
         st.base_type = bases[Math.floor(Math.random() * bases.length)];
         st.warmth = Math.round(25 + Math.random() * 65);
+        st.fan_mix = Math.round(25 + Math.random() * 50);
         st.nature_layer = natures[Math.floor(Math.random() * natures.length)];
         st.nature_mix = st.nature_layer === "none" ? 0 : Math.round(20 + Math.random() * 55);
+        st.nature_levels = { ocean: 0, rain: 0, thunder: 0, wind: 0 };
+        if (st.nature_layer !== "none") st.nature_levels[st.nature_layer] = st.nature_mix;
         st.sleep_frequency = freqs[Math.floor(Math.random() * freqs.length)];
         st.frequency_level = st.sleep_frequency === "off" ? 0 : Math.round((8 + Math.random() * 14) * 2) / 2;
         st.random_override_active = true;
@@ -2312,6 +2398,7 @@ class FakePythonIntegrationBackend {
     } else if (lowerAct === "set_telemetry_context" && this.state.station) {
       const st = this.state.station;
       st.telemetry_summary = {
+        ...(st.telemetry_summary || {}),
         weather_condition: String(payload.weather_condition || "clear-night"),
         temp_delta_c: Number(payload.temp_delta_c ?? 2.4),
         activity_score: Number(payload.activity_score ?? 0.42),

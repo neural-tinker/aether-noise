@@ -3,10 +3,10 @@
 [![HACS Custom](https://img.shields.io/badge/HACS-Pending%20Approval%20(Custom%20Repo)-f59e0b.svg?style=flat-square)](https://www.hacs.xyz/)
 [![Live Sandbox](https://img.shields.io/badge/Live%20Sandbox-GitHub%20Pages-0ea5e9.svg?style=flat-square)](https://neural-tinker.github.io/aether-noise/)
 [![Zero Helpers](https://img.shields.io/badge/Home%20Assistant-Zero%20Helpers-18BCF2.svg?style=flat-square)](https://www.home-assistant.io/)
-[![Version](https://img.shields.io/badge/version-v1.0.3-10b981.svg?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.0.4-10b981.svg?style=flat-square)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](./LICENSE)
 
-Procedural sleep soundscape station with 3-layer mixer, browser preview, and multi-room LIVE WAV fan-out.
+Procedural sleep soundscape station with 4-trace visualizer, dynamic multi-sound mixer, browser preview, and multi-room LIVE WAV fan-out.
 
 ![Aether Noise Preview](https://raw.githubusercontent.com/neural-tinker/aether-noise/main/dist/aether-noise-story.gif)
 
@@ -39,7 +39,7 @@ Procedural sleep soundscape station with 3-layer mixer, browser preview, and mul
 
 > [!CAUTION]
 > **Downloading via HACS or copying files into `custom_components/` only places the files on disk—the custom card will NOT appear until you add the integration!**
-> After restarting Home Assistant, go to **Settings → Devices & Services → + Add Integration**, search for **Aether Noise**, and click **Submit** (or click the button below). Adding the integration starts the backend and automatically registers `/aether_noise_static/aether-noise.js?v=1.0.3` in Lovelace Dashboard Resources.
+> After restarting Home Assistant, go to **Settings → Devices & Services → + Add Integration**, search for **Aether Noise**, and click **Submit** (or click the button below). Adding the integration starts the backend and automatically registers `/aether_noise_static/aether-noise.js?v=1.0.4` in Lovelace Dashboard Resources.
 
 [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=aether_noise)
 
@@ -65,11 +65,12 @@ admin_control_only: false
 title: Aether Noise
 show_header: true
 haptics: true
+allow_layer_blending: false
 default_speaker: ""
 show_visualizer: true
 show_diagnostics: true
 height_mode: auto
-card_height: 620
+card_height: 680
 ```
 
 ### YAML Options
@@ -80,13 +81,14 @@ card_height: 620
 | `admin_lock` | `boolean` | `true` | Top-of-drawer Admin Lock (visible only to HA Admins); locks Card Settings in the Live Settings Drawer to Administrators and hides the Settings Gear for non-admins. |
 | `admin_control_only` | `boolean` | `false` | Visible only to HA Admins; restricts View-Mode station mixer and speaker stream controls to Administrators. |
 | `title` | `string` | `"Aether Noise"` | Header title displayed on the card. |
-| `show_header` | `boolean` | `true` | Show or hide the card title and status header bar. |
+| `show_header` | `boolean` | `true` | Show or hide the card title and inline DSP status header bar. |
 | `haptics` | `boolean` | `true` | Enable native Home Assistant Companion App haptic feedback (`window` `haptic` events). |
+| `allow_layer_blending` | `boolean` | `false` | Enable multi-pill selection in `1. Masking` and `2. Organic Nature` with dedicated per-sound mix/intensity sliders and RMS headroom normalization (Monaural Frequency stays single-select). |
 | `default_speaker` | `string` | `""` | Optional default `media_player.*` entity selected via native Home Assistant `<ha-selector>` and auto-selected in the card's speaker dropdown. |
-| `show_visualizer` | `boolean` | `true` | Show or hide the 60fps 3-color multi-layer Acoustic Horizon waveform visualizer. |
+| `show_visualizer` | `boolean` | `true` | Show or hide the 60fps 4-trace Acoustic Horizon waveform visualizer and sub-title legend. |
 | `show_diagnostics` | `boolean` | `true` | Show or hide the seed, ring-buffer seconds, and watchdog reconnect diagnostic strip. |
-| `height_mode` | `string` | `"auto"` | `"auto"` (full-screen on Panel & Cast), `"fullscreen"`, or `"fixed"`. |
-| `card_height` | `number` | `620` | Fixed card height in pixels (`360`–`860`, step `20`). |
+| `height_mode` | `string` | `"auto"` | `"auto"` (grows naturally with dynamic sliders; full-screen on Panel & Cast), `"fullscreen"`, or `"fixed"`. |
+| `card_height` | `number` | `680` | Base / fixed card height in pixels (`360`–`860`, step `20`). |
 
 ---
 

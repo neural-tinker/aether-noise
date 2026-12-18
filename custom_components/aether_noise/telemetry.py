@@ -13,11 +13,15 @@ from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
 
 from .const import (
+    ACTIVE_NATURE_SOURCES,
     CONF_ACTIVITY_ENTITIES,
     CONF_BASE_TYPE,
+    CONF_FAN_MIX,
     CONF_FREQUENCY_LEVEL,
     CONF_INDOOR_TEMP_ENTITY,
     CONF_NATURE_LAYER,
+    CONF_NATURE_LAYERS,
+    CONF_NATURE_LEVELS,
     CONF_NATURE_MIX,
     CONF_OUTDOOR_TEMP_ENTITY,
     CONF_SLEEP_FREQUENCY,
@@ -25,16 +29,21 @@ from .const import (
     CONF_WARMTH,
     CONF_WEATHER_ENTITY,
     DEFAULT_BASE_TYPE,
+    DEFAULT_FAN_MIX,
     DEFAULT_FREQUENCY_LEVEL,
     DEFAULT_NATURE_LAYER,
+    DEFAULT_NATURE_LEVELS,
     DEFAULT_NATURE_MIX,
     DEFAULT_SLEEP_FREQUENCY,
     DEFAULT_TELEMETRY_DRIFT,
     DEFAULT_WARMTH,
+    LEGACY_NATURE_ALIASES,
+    MAX_FAN_MIX,
     MAX_FREQUENCY_LEVEL,
     MAX_NATURE_MIX,
     MAX_TELEMETRY_DRIFT,
     MAX_WARMTH,
+    MIN_FAN_MIX,
     MIN_FREQUENCY_LEVEL,
     MIN_NATURE_MIX,
     MIN_TELEMETRY_DRIFT,
@@ -231,12 +240,63 @@ def compute_soundscape_from_inputs(
         MIN_WARMTH,
         MAX_WARMTH,
     )
-    nature_layer = str(manual_settings.get(CONF_NATURE_LAYER) or DEFAULT_NATURE_LAYER)
+    base_fan_mix = clamp_float(
+        float(manual_settings.get(CONF_FAN_MIX, DEFAULT_FAN_MIX)),
+        MIN_FAN_MIX,
+        MAX_FAN_MIX,
+    )
+
+    raw_nature_layer = str(
+        manual_settings.get(CONF_NATURE_LAYER) or DEFAULT_NATURE_LAYER
+    ).strip().lower()
+    nature_layer = LEGACY_NATURE_ALIASES.get(raw_nature_layer, raw_nature_layer)
+
+    raw_layers = manual_settings.get(CONF_NATURE_LAYERS)
+    if isinstance(raw_layers, (list, tuple)):
+        nature_layers: list[str] = []
+        for item in raw_layers:
+            norm_item = LEGACY_NATURE_ALIASES.get(
+                str(item or "").strip().lower(),
+                str(item or "").strip().lower(),
+            )
+            if norm_item in ACTIVE_NATURE_SOURCES and norm_item not in nature_layers:
+                nature_layers.append(norm_item)
+        if not nature_layers:
+            nature_layer = "none"
+        elif nature_layer not in nature_layers:
+            nature_layer = nature_layers[0]
+    else:
+        nature_layers = (
+            []
+            if nature_layer == "none"
+            else ([nature_layer] if nature_layer in ACTIVE_NATURE_SOURCES else [DEFAULT_NATURE_LAYER])
+        )
+        if not nature_layers:
+            nature_layer = "none"
+
     base_nature_mix = clamp_float(
         float(manual_settings.get(CONF_NATURE_MIX, DEFAULT_NATURE_MIX)),
         MIN_NATURE_MIX,
         MAX_NATURE_MIX,
     )
+    raw_levels = manual_settings.get(CONF_NATURE_LEVELS)
+    base_nature_levels = {
+        key: float(DEFAULT_NATURE_LEVELS[key]) for key in ACTIVE_NATURE_SOURCES
+    }
+    if isinstance(raw_levels, dict):
+        for key in ACTIVE_NATURE_SOURCES:
+            if key in raw_levels and raw_levels[key] is not None:
+                base_nature_levels[key] = clamp_float(
+                    float(raw_levels[key]),
+                    MIN_NATURE_MIX,
+                    MAX_NATURE_MIX,
+                )
+        if nature_layers:
+            base_nature_mix = max(base_nature_levels[k] for k in nature_layers)
+    else:
+        for key in nature_layers:
+            base_nature_levels[key] = base_nature_mix
+
     sleep_freq = str(
         manual_settings.get(CONF_SLEEP_FREQUENCY) or DEFAULT_SLEEP_FREQUENCY
     )
@@ -287,19 +347,29 @@ def compute_soundscape_from_inputs(
         warmth_nudge += centered_act * 11.0
         ocean_cycle_nudge += centered_act * 1.8
 
+    scaled_warmth_nudge = warmth_nudge * drift_scale
+    scaled_nature_nudge = nature_mix_nudge * drift_scale
+    scaled_fan_hz_nudge = fan_hz_nudge * drift_scale
+    scaled_ocean_nudge = ocean_cycle_nudge * drift_scale
+    scaled_carrier_nudge = carrier_hz_nudge * drift_scale
+
     effective_warmth = clamp_float(
-        base_warmth + warmth_nudge * drift_scale,
+        base_warmth + scaled_warmth_nudge,
         MIN_WARMTH,
         MAX_WARMTH,
     )
-    effective_nature_mix = (
-        0.0
-        if nature_layer == "none"
-        else clamp_float(
-            base_nature_mix + nature_mix_nudge * drift_scale,
+    effective_nature_levels = dict(base_nature_levels)
+    for key in nature_layers:
+        effective_nature_levels[key] = clamp_float(
+            base_nature_levels[key] + scaled_nature_nudge,
             MIN_NATURE_MIX,
             MAX_NATURE_MIX,
         )
+
+    effective_nature_mix = (
+        0.0
+        if not nature_layers
+        else max(effective_nature_levels[key] for key in nature_layers)
     )
     effective_freq_level = clamp_float(
         base_freq_level,
@@ -311,14 +381,17 @@ def compute_soundscape_from_inputs(
         seed=seed,
         base_type=base_type,
         warmth=effective_warmth,
+        fan_mix=base_fan_mix,
         noise_alpha=warmth_to_alpha(effective_warmth),
         nature_layer=nature_layer,
+        nature_layers=nature_layers,
+        nature_levels=effective_nature_levels,
         nature_mix=effective_nature_mix,
         sleep_frequency=sleep_freq,
         frequency_level=effective_freq_level,
-        fan_fundamental_hz=62.0 + fan_hz_nudge * drift_scale,
-        ocean_cycle_seconds=11.5 + ocean_cycle_nudge * drift_scale,
-        carrier_hz=124.0 + carrier_hz_nudge * drift_scale,
+        fan_fundamental_hz=62.0 + scaled_fan_hz_nudge,
+        ocean_cycle_seconds=11.5 + scaled_ocean_nudge,
+        carrier_hz=124.0 + scaled_carrier_nudge,
         thunder_rate_per_min=thunder_rate,
     )
 
@@ -331,6 +404,13 @@ def compute_soundscape_from_inputs(
         "temp_delta_c": temp_delta_c,
         "activity_score": activity_score,
         "sampled_activity_sensors": sampled_activity_sensors,
+        "warmth_nudge_applied": round(effective_warmth - base_warmth, 2),
+        "nature_mix_nudge_applied": (
+            round(effective_nature_mix - base_nature_mix, 2) if nature_layers else 0.0
+        ),
+        "fan_hz_nudge_applied": round(scaled_fan_hz_nudge, 2),
+        "ocean_cycle_nudge_applied": round(scaled_ocean_nudge, 2),
+        "carrier_hz_nudge_applied": round(scaled_carrier_nudge, 2),
     }
 
     return TelemetrySnapshot(

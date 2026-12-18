@@ -102,6 +102,7 @@ class AetherNoiseStatusSensor(_BaseAetherNoiseSensor):
             "seed": payload["daily_seed"],
             "noise_alpha": payload["noise_alpha"],
             "nature_layer": payload["nature_layer"],
+            "nature_layers": payload["nature_layers"],
             "telemetry_summary": payload["telemetry_summary"],
         }
 

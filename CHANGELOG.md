@@ -4,6 +4,16 @@ All notable changes to **Aether Noise** (`aether-noise` / `custom_components/aet
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.4] - 2026-12-18
+
+### Added
+- **Opt-In Multi-Sound Layer Blending & Standalone Sleep-Safe Thunder (`engine.py`, `storage.py`, `const.py`, `aether-noise.js`):** Added the `allow_layer_blending` Card Setting enabling simultaneous multi-pill selection in `1. Masking` (`Colored Noise` + `Box Fan` with `fan_mix`) and `2. Organic Nature` (dynamic per-sound `nature_levels` sliders with RMS headroom normalization and low-end anti-mud filtering), plus standalone `Thunder` (`<350 Hz` ceiling, smooth `>=850 ms` cosine swells, automatic migration from legacy `rain_thunder`).
+- **Progressive `0–100%` Organic Weather Physics (`engine.py`):** Dynamically scales physical weather intensity across the full slider range — **Ocean** (`Gentle Swell` -> `Heavy Breakers` with deeper, slower wave cadence), **Rain** (`Light Patter` -> `Driving Rain`), **Thunder** (`Far Horizon` -> `Overhead Roll`), and **Wind** (`Soft Breeze` -> `Heavy Gale` clamped below shrill whistling).
+- **4-Trace Unobstructed Acoustic Horizon & Precision Controls (`aether-noise.js`, `telemetry.py`):** Added the 4th Amber `4·Telemetry` waveform trace with unobstructed sub-title legend and inline DSP status pill, clickable `%` pills with manual direct-entry Save/Close popups, per-section Amber additive telemetry nudge pills (`warmth`, `nature`, `fan Hz`, `ocean cycle`, `carrier Hz`), and interactive sleeper-fit explanation popovers at the end of every slider (`mdi:information-outline`).
+
+### Changed
+- **Responsive Auto-Height Framing (`aether-noise.js`):** Defaulted `height_mode` to `"auto"` so the card grows naturally when dynamic multi-sound blending sliders expand while remaining full-screen on Panel and Google Cast dashboards.
+
 ## [1.0.3] - 2026-12-17
 
 ### Added
