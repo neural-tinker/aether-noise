@@ -4,6 +4,13 @@ All notable changes to **Aether Noise** (`aether-noise` / `custom_components/aet
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.5] - 2026-12-19
+
+### Added
+- **Single-Slot Offline Travel MP3 Export (~1 Hour Loop) (`export.py`, `http_view.py`, `storage.py`, `websocket_api.py`, `aether-noise.js`):** Streams rolling `4.0 s` NumPy mono PCM chunks directly into `ffmpeg` `stdin` (`s16le` -> `libmp3lame` at `96`, `128`, or `192 kbps` mono CBR) with `< 1 MB` working RAM, zero intermediate WAV files, an O(1)-RAM `1.5 s` equal-power loop-seam crossfade, and atomic `os.replace` single-slot replacement inside `<config>/.storage/aether_noise_exports/`.
+- **Settings-Match Sidecar & Cache-Busted Authenticated Downloads (`export.py`, `http_view.py`, `aether-noise.js`):** Persists an `export.json` sidecar tracking deterministic SHA-256 `settings_hash` and `settings_summary` so the card displays **Matches Current** vs. **Settings Changed** badges whenever mixer controls diverge from the saved MP3, serves authenticated `GET /api/aether_noise/export/aether-noise-offline.mp3` (`requires_auth = True`, `Cache-Control: private, no-cache`, `200`/`206` chunked streaming) with per-caller `async_sign_path` URLs and `?v=<generated_at_ms>_<hash8>` cache-busting, and offers a post-download cleanup prompt (**Keep** / **Delete Now**).
+- **Export Services, Card Setting & Clean Uninstall (`__init__.py`, `const.py`, `storage.py`, `aether-noise.js`):** Added `aether_noise.generate_export` and `aether_noise.delete_export` Home Assistant services, the `show_offline_export` Card Setting (`true` default), and automatic `.storage/aether_noise_exports/` cleanup in `async_remove_entry`.
+
 ## [1.0.4] - 2026-12-18
 
 ### Added

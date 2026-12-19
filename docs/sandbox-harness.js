@@ -116,6 +116,26 @@ const SANDBOX_MDI_PATHS = Object.freeze({
     "M6 16A5 5 0 0 1 1 11A5 5 0 0 1 6 6C7 3.65 9.3 2 12 2C15.43 2 18.24 4.66 18.5 8.03L19 8A4 4 0 0 1 23 12A4 4 0 0 1 19 16H17L15 22L16 18H13L15 12H10L8 16H6M6 18H8V21H6V18Z",
   "mdi:weather-windy":
     "M4 10A1 1 0 0 1 3 9A1 1 0 0 1 4 8H12A2 2 0 0 0 14 6A2 2 0 0 0 12 4C11.45 4 10.95 4.22 10.59 4.59C10.2 5 9.56 5 9.17 4.59C8.78 4.2 8.78 3.56 9.17 3.17C9.9 2.45 10.9 2 12 2A4 4 0 0 1 16 6A4 4 0 0 1 12 10H4M19 12A1 1 0 0 0 20 11A1 1 0 0 0 19 10H4A1 1 0 0 0 3 11A1 1 0 0 0 4 12H19M14 14H4A1 1 0 0 0 3 15A1 1 0 0 0 4 16H14A2 2 0 0 1 16 18A2 2 0 0 1 14 20C13.45 20 12.95 19.78 12.59 19.41C12.2 19 11.56 19 11.17 19.41C10.78 19.8 10.78 20.44 11.17 20.83C11.9 21.55 12.9 22 14 22A4 4 0 0 0 18 18A4 4 0 0 0 14 14Z",
+  "mdi:cloud-off-outline":
+    "M19.35 10.04C18.67 6.59 15.64 4 12 4C10.52 4 9.15 4.43 7.98 5.17L9.45 6.64C10.22 6.23 11.08 6 12 6C15.04 6 17.5 8.46 17.5 11.5V12H19C20.66 12 22 13.34 22 15C22 16.13 21.37 17.11 20.44 17.62L21.88 19.06C23.16 18.17 24 16.68 24 15C24 12.36 21.95 10.22 19.35 10.04M3 5.27L5.75 8.01C2.56 8.15 0 10.77 0 14C0 17.31 2.69 20 6 20H17.73L19.73 22L21 20.73L4.27 4L3 5.27M7.73 10L15.73 18H6C3.79 18 2 16.21 2 14C2 11.79 3.79 10 6 10H7.73Z",
+  "mdi:progress-clock":
+    "M13 7H11V13L16.2 16.1L17 14.9L12.5 12.2V7H13M12 2A10 10 0 0 0 2 12A10 10 0 0 0 12 22A10 10 0 0 0 22 12A10 10 0 0 0 12 2M12 20A8 8 0 0 1 4 12A8 8 0 0 1 12 4A8 8 0 0 1 20 12A8 8 0 0 1 12 20Z",
+  "mdi:check-circle-outline":
+    "M12 2A10 10 0 1 0 22 12A10 10 0 0 0 12 2M12 20A8 8 0 1 1 20 12A8 8 0 0 1 12 20M16.59 7.58L10 14.17L7.41 11.59L6 13L10 17L18 9L16.59 7.58Z",
+  "mdi:alert-circle-outline":
+    "M11 15H13V17H11V15M11 7H13V13H11V7M12 2A10 10 0 1 0 22 12A10 10 0 0 0 12 2M12 20A8 8 0 1 1 20 12A8 8 0 0 1 12 20Z",
+  "mdi:file-music-outline":
+    "M14 2H6A2 2 0 0 0 4 4V20A2 2 0 0 0 6 22H18A2 2 0 0 0 20 20V8L14 2M18 20H6V4H13V9H18V20M13 13V17.5A2.5 2.5 0 1 1 11.5 15.22V11H16V13H13Z",
+  "mdi:autorenew":
+    "M12 6V9L16 5L12 1V4A8 8 0 0 0 5.24 16.26L6.7 14.8A5.87 5.87 0 0 1 6 12A6 6 0 0 1 12 6M18.76 7.74L17.3 9.2A5.87 5.87 0 0 1 18 12A6 6 0 0 1 12 18V15L8 19L12 23V20A8 8 0 0 0 18.76 7.74Z",
+  "mdi:download":
+    "M5 20H19V18H5M19 9H15V3H9V9H5L12 16L19 9Z",
+  "mdi:trash-can-outline":
+    "M9 3V4H4V6H5V19A2 2 0 0 0 7 21H17A2 2 0 0 0 19 19V6H20V4H15V3H9M7 6H17V19H7V6M9 8V17H11V8H9M13 8V17H15V8H13Z",
+  "mdi:check":
+    "M21 7L9 19L3.5 13.5L4.91 12.09L9 16.17L19.59 5.59L21 7Z",
+  "mdi:content-save-outline":
+    "M17 3H5A2 2 0 0 0 3 5V19A2 2 0 0 0 5 21H19A2 2 0 0 0 21 19V7L17 3M19 19H5V5H16.17L19 7.83V19M12 12A3 3 0 1 0 15 15A3 3 0 0 0 12 12M6 6H15V10H6V6Z",
 });
 
 function resolveSandboxMdiPath(iconName) {
@@ -2055,10 +2075,134 @@ class FakePythonIntegrationBackend {
       carrier_hz: Number((124.0 + carrierHzNudgeApplied).toFixed(2)),
       thunder_rate_per_min: Number((1.1 + (effLevels.thunder / 100) * 2.2).toFixed(2)),
     };
+    this._syncOfflineExportStatus(st);
     return {
       seed: baseSeed,
       telemetry_inputs: deepClone(summary),
       effective_params: deepClone(st.effective_params),
+    };
+  }
+
+  _computeOfflineExportSignature(st) {
+    const baseLabels = {
+      none: "No Masking",
+      colored_noise: "Colored Noise",
+      box_fan: "Box Fan",
+      noise_fan_blend: "Noise + Fan",
+    };
+    const natureLabels = {
+      ocean: "Ocean",
+      rain: "Rain",
+      thunder: "Thunder",
+      wind: "Wind",
+    };
+    const freqLabels = {
+      off: "Off",
+      theta: "Theta 5.5 Hz",
+      delta: "Delta 2.5 Hz",
+      warm_drone: "Warm Drone",
+      auto_fade_ramp: "45m Auto-Ramp",
+    };
+    const baseType = String(st.base_type || "colored_noise");
+    const warmth = baseType === "none" ? 0 : Math.round(Number(st.warmth ?? 65));
+    const fanMix = baseType === "noise_fan_blend" ? Math.round(Number(st.fan_mix ?? 50)) : 50;
+    const levels = st.nature_levels || {};
+    const activeNatures = Array.isArray(st.nature_layers)
+      ? st.nature_layers.filter((k) => ["ocean", "rain", "thunder", "wind"].includes(k))
+      : ["ocean", "rain", "thunder", "wind"].filter((k) => Number(levels[k] || 0) > 0);
+    const freq = String(st.sleep_frequency || "off");
+    const freqLevel = freq === "off" ? 0 : Number(Number(st.frequency_level ?? 15).toFixed(1));
+    const drift = Math.round(Number(st.telemetry_drift ?? 40));
+
+    const canonicalLevels = {};
+    for (const k of activeNatures) {
+      canonicalLevels[k] = Number(Number(levels[k] ?? st.nature_mix ?? 35).toFixed(1));
+    }
+
+    const canonical = JSON.stringify({
+      baseType,
+      warmth,
+      fanMix,
+      natures: activeNatures.map((k) => [k, canonicalLevels[k]]),
+      freq,
+      freqLevel,
+      drift,
+    });
+    let hash = 2166136261;
+    for (let i = 0; i < canonical.length; i++) {
+      hash ^= canonical.charCodeAt(i);
+      hash = Math.imul(hash, 16777619) >>> 0;
+    }
+    const hex = hash.toString(16).padStart(8, "0");
+    const parts = [];
+    if (baseType === "none") {
+      parts.push("No Masking");
+    } else if (baseType === "noise_fan_blend") {
+      parts.push(`Noise + Fan (${warmth}% warmth · ${fanMix}% fan)`);
+    } else {
+      parts.push(`${baseLabels[baseType] || baseType} (${warmth}%)`);
+    }
+    if (activeNatures.length > 0) {
+      parts.push(
+        activeNatures
+          .map((k) => `${natureLabels[k] || k} ${Math.round(canonicalLevels[k])}%`)
+          .join(" + ")
+      );
+    }
+    if (freq !== "off" && freqLevel > 0) {
+      parts.push(`${freqLabels[freq] || freq} ${freqLevel}%`);
+    }
+    if (drift > 0) {
+      parts.push(`Drift ${drift}%`);
+    }
+    const label = parts.join(" · ");
+    return {
+      hash: `sbx_${hex}`,
+      label,
+      summary: {
+        base_type: baseType,
+        warmth,
+        fan_mix: fanMix,
+        nature_layers: activeNatures,
+        nature_levels: canonicalLevels,
+        sleep_frequency: freq,
+        frequency_level: freqLevel,
+        telemetry_drift: drift,
+        label,
+      },
+    };
+  }
+
+  _syncOfflineExportStatus(st) {
+    if (!st || typeof st !== "object") return;
+    const sig = this._computeOfflineExportSignature(st);
+    const prev = st.offline_export && typeof st.offline_export === "object" ? st.offline_export : {};
+    const exists = Boolean(prev.exists);
+    const isGenerating = Boolean(prev.is_generating);
+    const savedHash = exists && prev.settings_hash ? String(prev.settings_hash) : null;
+    const matchesCurrent = Boolean(exists && savedHash && savedHash === sig.hash);
+    st.offline_export = {
+      status: isGenerating ? "generating" : exists ? "ready" : prev.last_error ? "error" : "none",
+      exists,
+      is_generating: isGenerating,
+      progress_pct: isGenerating ? Number(prev.progress_pct || 0) : exists ? 100.0 : 0.0,
+      rendered_seconds: isGenerating ? Number(prev.rendered_seconds || 0) : exists ? Number(prev.duration_seconds || 3600) : 0.0,
+      target_duration_seconds: Number(prev.target_duration_seconds || 3600),
+      target_bitrate_kbps: Number(prev.target_bitrate_kbps || 128),
+      generated_at: exists ? prev.generated_at || null : null,
+      generated_at_ms: exists ? prev.generated_at_ms || null : null,
+      duration_seconds: exists ? Number(prev.duration_seconds || 3600) : null,
+      bitrate_kbps: exists ? Number(prev.bitrate_kbps || 128) : null,
+      sample_rate: 22050,
+      size_bytes: exists ? Number(prev.size_bytes || 0) : 0,
+      settings_hash: savedHash,
+      current_settings_hash: sig.hash,
+      current_settings_label: sig.label,
+      matches_current: matchesCurrent,
+      settings_summary: exists ? prev.settings_summary || null : null,
+      cache_version: exists ? prev.cache_version || null : null,
+      filename: "aether-noise-offline.mp3",
+      last_error: prev.last_error || null,
     };
   }
 
@@ -2404,6 +2548,118 @@ class FakePythonIntegrationBackend {
         activity_score: Number(payload.activity_score ?? 0.42),
       };
       this._recomputeAetherStation();
+    } else if (lowerAct === "generate_export" && this.state.station) {
+      if (this.state.global_settings?.admin_control_only && !isAdmin) {
+        throw new Error("Station controls are locked to Home Assistant Administrators.");
+      }
+      const st = this.state.station;
+      const rawBitrate = Number(payload.bitrate_kbps ?? 128);
+      const bitrateKbps = [96, 128, 192].includes(rawBitrate) ? rawBitrate : 128;
+      const durMin = Math.max(1, Math.min(120, Number(payload.duration_minutes ?? 60)));
+      const durSec = payload.duration_seconds !== undefined ? Math.max(5, Math.min(7200, Number(payload.duration_seconds))) : durMin * 60;
+      const sig = this._computeOfflineExportSignature(st);
+      if (this._exportSimTimer) {
+        clearInterval(this._exportSimTimer);
+        this._exportSimTimer = null;
+      }
+      const prevExp = st.offline_export || {};
+      st.offline_export = {
+        ...prevExp,
+        status: "generating",
+        is_generating: true,
+        progress_pct: 12.0,
+        rendered_seconds: Number((durSec * 0.12).toFixed(1)),
+        target_duration_seconds: durSec,
+        target_bitrate_kbps: bitrateKbps,
+        last_error: null,
+      };
+      this._syncOfflineExportStatus(st);
+      const steps = [38, 66, 91, 100];
+      let stepIdx = 0;
+      this._exportSimTimer = setInterval(() => {
+        const pct = steps[stepIdx++];
+        if (!this.state.station) {
+          clearInterval(this._exportSimTimer);
+          this._exportSimTimer = null;
+          return;
+        }
+        if (pct < 100) {
+          this.state.station.offline_export = {
+            ...(this.state.station.offline_export || {}),
+            status: "generating",
+            is_generating: true,
+            progress_pct: pct,
+            rendered_seconds: Number(((durSec * pct) / 100).toFixed(1)),
+            target_duration_seconds: durSec,
+            target_bitrate_kbps: bitrateKbps,
+          };
+          this._syncOfflineExportStatus(this.state.station);
+        } else {
+          clearInterval(this._exportSimTimer);
+          this._exportSimTimer = null;
+          const nowMs = Date.now();
+          const sizeBytes = Math.round(((bitrateKbps * 1000) / 8) * durSec);
+          const cacheVer = `${nowMs}_${sig.hash.slice(0, 8)}`;
+          this.state.station.offline_export = {
+            status: "ready",
+            exists: true,
+            is_generating: false,
+            progress_pct: 100.0,
+            rendered_seconds: durSec,
+            target_duration_seconds: durSec,
+            target_bitrate_kbps: bitrateKbps,
+            generated_at: new Date(nowMs).toISOString(),
+            generated_at_ms: nowMs,
+            duration_seconds: durSec,
+            bitrate_kbps: bitrateKbps,
+            sample_rate: 22050,
+            size_bytes: sizeBytes,
+            settings_hash: sig.hash,
+            settings_summary: sig.summary,
+            cache_version: cacheVer,
+            filename: "aether-noise-offline.mp3",
+            last_error: null,
+          };
+          this._syncOfflineExportStatus(this.state.station);
+        }
+        this.state.revision = Number(this.state.revision || 1) + 1;
+        this._persist();
+        this._notifySubscribers();
+      }, 220);
+      extraMeta = { export: { status: "generating", bitrate_kbps: bitrateKbps, duration_seconds: durSec } };
+    } else if (lowerAct === "get_export_download_url" && this.state.station) {
+      const exp = this.state.station.offline_export;
+      if (!exp?.exists) {
+        throw new Error("No saved offline MP3 export exists.");
+      }
+      const blobUrl = this._buildOfflinePreviewWavUrl(this.state.station);
+      if (!blobUrl) {
+        throw new Error("Offline sandbox download Blob unavailable.");
+      }
+      extraMeta = {
+        download_url: blobUrl,
+        cache_version: exp.cache_version || String(Date.now()),
+        filename: exp.filename || "aether-noise-offline.mp3",
+        size_bytes: Number(exp.size_bytes || 0),
+      };
+    } else if (lowerAct === "delete_export" && this.state.station) {
+      if (this.state.global_settings?.admin_control_only && !isAdmin) {
+        throw new Error("Station controls are locked to Home Assistant Administrators.");
+      }
+      if (this._exportSimTimer) {
+        clearInterval(this._exportSimTimer);
+        this._exportSimTimer = null;
+      }
+      this.state.station.offline_export = {
+        status: "none",
+        exists: false,
+        is_generating: false,
+        progress_pct: 0.0,
+        rendered_seconds: 0.0,
+        last_error: null,
+      };
+      this._syncOfflineExportStatus(this.state.station);
+      extraMeta = { deleted: true };
     } else if (lowerAct === "upsert_record") {
       const id = String(payload.id || `rec_${Date.now().toString(36)}`);
       this.state.records = this.state.records || {};

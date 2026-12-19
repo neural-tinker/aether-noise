@@ -6,7 +6,7 @@ from enum import StrEnum
 from typing import Final
 
 DOMAIN: Final = "aether_noise"
-VERSION: Final = "1.0.4"
+VERSION: Final = "1.0.5"
 CARD_SLUG: Final = "aether-noise"
 STATION_TITLE: Final = "Aether Noise"
 
@@ -24,6 +24,21 @@ PREVIEW_URL_PATTERN: Final = "/api/aether_noise/preview/{preview_id}.wav"
 PREVIEW_DURATION_SECONDS: Final = 12.0
 PREVIEW_SIGN_EXPIRATION_SECONDS: Final = 120
 MAX_PREVIEW_CACHE_ENTRIES: Final = 3
+
+EXPORT_DIR_NAME: Final = "aether_noise_exports"
+EXPORT_MP3_FILENAME: Final = "export.mp3"
+EXPORT_META_FILENAME: Final = "export.json"
+EXPORT_DOWNLOAD_FILENAME: Final = "aether-noise-offline.mp3"
+EXPORT_URL_PATH: Final = f"/api/aether_noise/export/{EXPORT_DOWNLOAD_FILENAME}"
+EXPORT_SIGN_EXPIRATION_SECONDS: Final = 600
+EXPORT_BITRATE_OPTIONS: Final[tuple[int, ...]] = (96, 128, 192)
+EXPORT_DEFAULT_BITRATE_KBPS: Final = 128
+EXPORT_DEFAULT_DURATION_MINUTES: Final = 60
+EXPORT_MIN_DURATION_MINUTES: Final = 1
+EXPORT_MAX_DURATION_MINUTES: Final = 120
+EXPORT_DEFAULT_DURATION_SECONDS: Final = 3600
+EXPORT_CHUNK_SECONDS: Final = 4.0
+EXPORT_CROSSFADE_SECONDS: Final = 1.5
 
 # Audio DSP & Broadcast Ring-Buffer Constants (22.05 kHz 16-bit mono PCM)
 SAMPLE_RATE: Final = 22050
@@ -184,12 +199,15 @@ SERVICE_START: Final = "start"
 SERVICE_RANDOM: Final = "random"
 SERVICE_STOP: Final = "stop"
 SERVICE_PREVIEW_SOUNDSCAPE: Final = "preview_soundscape"
+SERVICE_GENERATE_EXPORT: Final = "generate_export"
+SERVICE_DELETE_EXPORT: Final = "delete_export"
 
 ATTR_DURATION_MINUTES: Final = "duration_minutes"
 ATTR_FADE_IN_SECONDS: Final = "fade_in_seconds"
 ATTR_FADE_OUT_SECONDS: Final = "fade_out_seconds"
 ATTR_WATCHDOG_MODE: Final = "watchdog_mode"
 ATTR_TELEMETRY_DRIFT: Final = "telemetry_drift"
+ATTR_BITRATE_KBPS: Final = "bitrate_kbps"
 
 # Suggested Defaults
 DEFAULT_BASE_TYPE: Final = "colored_noise"
@@ -236,6 +254,30 @@ DEFAULT_GLOBAL_SETTINGS: Final[dict[str, object]] = {
     "admin_control_only": False,
 }
 
+DEFAULT_OFFLINE_EXPORT_STATE: Final[dict[str, object]] = {
+    "status": "none",
+    "exists": False,
+    "is_generating": False,
+    "progress_pct": 0.0,
+    "rendered_seconds": 0.0,
+    "target_duration_seconds": float(EXPORT_DEFAULT_DURATION_SECONDS),
+    "target_bitrate_kbps": EXPORT_DEFAULT_BITRATE_KBPS,
+    "generated_at": None,
+    "generated_at_ms": None,
+    "duration_seconds": None,
+    "bitrate_kbps": None,
+    "sample_rate": SAMPLE_RATE,
+    "size_bytes": 0,
+    "settings_hash": None,
+    "current_settings_hash": None,
+    "current_settings_label": None,
+    "matches_current": False,
+    "settings_summary": None,
+    "cache_version": None,
+    "filename": EXPORT_DOWNLOAD_FILENAME,
+    "last_error": None,
+}
+
 DEFAULT_STATE: Final[dict[str, object]] = {
     "revision": 1,
     "global_settings": {
@@ -273,6 +315,7 @@ DEFAULT_STATE: Final[dict[str, object]] = {
         "last_error": None,
         "telemetry_summary": {},
         "effective_params": {},
+        "offline_export": dict(DEFAULT_OFFLINE_EXPORT_STATE),
     },
     "card_settings": {},
 }
@@ -440,4 +483,45 @@ PREVIEW_SOUNDSCAPE_UI_DESCRIPTION: Final[dict[str, object]] = {
             },
         },
     },
+}
+
+GENERATE_EXPORT_UI_DESCRIPTION: Final[dict[str, object]] = {
+    "name": "Generate offline MP3 export",
+    "description": "Render a single-slot seamless mono MP3 loop directly from NumPy through ffmpeg and atomically overwrite any previous offline export.",
+    "fields": {
+        "bitrate_kbps": {
+            "name": "MP3 bitrate",
+            "description": "Constant mono MP3 bitrate in kbps (96, 128, or 192).",
+            "required": False,
+            "default": 128,
+            "example": 128,
+            "selector": {
+                "select": {
+                    "options": ["96", "128", "192"],
+                }
+            },
+        },
+        "duration_minutes": {
+            "name": "Export duration",
+            "description": "Duration of the rendered offline loop in minutes (default 60 minutes for ~1 hour).",
+            "required": False,
+            "default": 60,
+            "example": 60,
+            "selector": {
+                "number": {
+                    "min": 1,
+                    "max": 120,
+                    "step": 5,
+                    "unit_of_measurement": "min",
+                    "mode": "box",
+                }
+            },
+        },
+    },
+}
+
+DELETE_EXPORT_UI_DESCRIPTION: Final[dict[str, object]] = {
+    "name": "Delete offline MP3 export",
+    "description": "Delete the saved single-slot offline MP3 export file and its metadata sidecar to reclaim disk space.",
+    "fields": {},
 }

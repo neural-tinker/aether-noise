@@ -1,6 +1,6 @@
 /*!
  * Aether Noise (aether-noise)
- * @version 1.0.4
+ * @version 1.0.5
  * @author neural-tinker
  * @license MIT
  * Copyright (c) 2026 neural-tinker
@@ -10,9 +10,9 @@
 const CARD_TAG = "aether-noise";
 const EDITOR_TAG = `${CARD_TAG}-editor`;
 const CARD_TITLE = "Aether Noise";
-const CARD_VERSION = "1.0.4";
+const CARD_VERSION = "1.0.5";
 const CARD_DESCRIPTION =
-  "Procedural sleep soundscape station with 4-trace visualizer, dynamic multi-sound mixer, browser preview, and multi-room LIVE WAV fan-out.";
+  "Procedural sleep soundscape station with 4-trace visualizer, dynamic multi-sound mixer, browser preview, offline 1h MP3 export, and multi-room LIVE WAV fan-out.";
 const CARD_PREFIX = "aether_noise";
 const STORAGE_PREFIX = "aether_noise_card";
 const INTEGRATION_DOMAIN = "aether_noise";
@@ -37,6 +37,7 @@ const DEFAULT_CONFIG = Object.freeze({
   allow_layer_blending: false,
   default_speaker: "",
   show_visualizer: true,
+  show_offline_export: true,
   show_diagnostics: true,
   height_mode: "auto",
   card_height: 680,
@@ -87,6 +88,11 @@ const EDITOR_SCHEMA = Object.freeze([
   {
     key: "show_visualizer",
     label: "Show Acoustic Horizon Visualizer",
+    type: "boolean",
+  },
+  {
+    key: "show_offline_export",
+    label: "Show Offline Travel MP3 Export",
     type: "boolean",
   },
   {
@@ -158,11 +164,41 @@ const DURATION_CHOICES = Object.freeze([
   { value: "480", label: "8 hours" },
 ]);
 
+const EXPORT_BITRATE_CHOICES = Object.freeze([
+  { value: "96", label: "96 kbps" },
+  { value: "128", label: "128 kbps" },
+  { value: "192", label: "192 kbps" },
+]);
+
 const DEFAULT_NATURE_LEVELS = Object.freeze({
   ocean: 35,
   rain: 50,
   thunder: 35,
   wind: 35,
+});
+
+const DEFAULT_OFFLINE_EXPORT_STATE = Object.freeze({
+  status: "none",
+  exists: false,
+  is_generating: false,
+  progress_pct: 0,
+  rendered_seconds: 0,
+  target_duration_seconds: 3600,
+  target_bitrate_kbps: 128,
+  generated_at: null,
+  generated_at_ms: null,
+  duration_seconds: null,
+  bitrate_kbps: null,
+  sample_rate: 22050,
+  size_bytes: 0,
+  settings_hash: null,
+  current_settings_hash: null,
+  current_settings_label: null,
+  matches_current: false,
+  settings_summary: null,
+  cache_version: null,
+  filename: "aether-noise-offline.mp3",
+  last_error: null,
 });
 
 const DEFAULT_STATION_STATE = Object.freeze({
@@ -195,6 +231,7 @@ const DEFAULT_STATION_STATE = Object.freeze({
   last_error: null,
   telemetry_summary: {},
   effective_params: {},
+  offline_export: { ...DEFAULT_OFFLINE_EXPORT_STATE },
 });
 
 const RAINY_CONDITIONS = new Set(["rainy", "pouring", "hail", "snowy-rainy", "lightning-rainy"]);
@@ -311,6 +348,114 @@ function describeFanMixCharacter(fanMixPct) {
   if (p <= 15) return "Mostly Noise";
   if (p >= 85) return "Mostly Fan";
   return `${Math.round(100 - p)}/${Math.round(p)} N/F`;
+}
+
+function formatExportBytes(bytes) {
+  const b = Number(bytes) || 0;
+  if (b <= 0) return "0 KB";
+  if (b < 1024 * 1024) {
+    return `${(b / 1024).toFixed(1)} KB`;
+  }
+  return `${(b / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatExportDuration(seconds) {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  if (s <= 0) return "60 min";
+  if (s < 60) return `${s}s`;
+  const mins = Math.round(s / 60);
+  return `${mins} min`;
+}
+
+function formatExportTimestamp(isoOrMs, locale = undefined) {
+  if (!isoOrMs) return "";
+  const dt = new Date(isoOrMs);
+  if (Number.isNaN(dt.getTime())) return String(isoOrMs);
+  try {
+    return dt.toLocaleString(locale || undefined, {
+      month: "short",
+      day: "numeric",
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  } catch (_) {
+    return dt.toISOString().replace("T", " ").slice(0, 16);
+  }
+}
+
+function canonicalizeStationForExport(station) {
+  const st = station || DEFAULT_STATION_STATE;
+  const validBases = new Set(["none", "colored_noise", "box_fan", "noise_fan_blend"]);
+  const baseType = validBases.has(String(st.base_type || "").toLowerCase())
+    ? String(st.base_type).toLowerCase()
+    : "colored_noise";
+  const warmth =
+    baseType === "none" ? 0 : Math.round(clampNum(st.warmth ?? 65, 0, 100) * 10) / 10;
+  const fanMix =
+    baseType === "noise_fan_blend"
+      ? Math.round(clampNum(st.fan_mix ?? 50, 0, 100) * 10) / 10
+      : 50;
+
+  const layers = [...getActiveNatureLayers(st)].sort();
+  const normLevels = getNormalizedNatureLevels(st);
+  const activeLevels = {};
+  const keptLayers = [];
+  for (const key of layers) {
+    const lvl = Math.round(clampNum(normLevels[key] ?? 35, 0, 100) * 10) / 10;
+    if (lvl > 0) {
+      activeLevels[key] = lvl;
+      keptLayers.push(key);
+    }
+  }
+
+  const validFreqs = new Set(["off", "theta", "delta", "warm_drone", "auto_fade_ramp"]);
+  let sleepFreq = validFreqs.has(String(st.sleep_frequency || "").toLowerCase())
+    ? String(st.sleep_frequency).toLowerCase()
+    : "off";
+  let freqLevel =
+    sleepFreq === "off"
+      ? 0
+      : Math.round(clampNum(st.frequency_level ?? 15, 0, 25) * 10) / 10;
+  if (freqLevel <= 0) {
+    sleepFreq = "off";
+    freqLevel = 0;
+  }
+  const telemetryDrift = Math.round(clampNum(st.telemetry_drift ?? 40, 0, 100) * 10) / 10;
+
+  return {
+    base_type: baseType,
+    warmth,
+    fan_mix: fanMix,
+    nature_layers: keptLayers,
+    nature_levels: activeLevels,
+    sleep_frequency: sleepFreq,
+    frequency_level: freqLevel,
+    telemetry_drift: telemetryDrift,
+  };
+}
+
+function doesSavedExportMatchStation(exp, station) {
+  if (!exp || !exp.exists) return false;
+  const sum = exp.settings_summary;
+  if (sum && typeof sum === "object" && typeof sum.base_type === "string") {
+    const cur = canonicalizeStationForExport(station);
+    if (cur.base_type !== sum.base_type) return false;
+    if (Math.abs(cur.warmth - Number(sum.warmth || 0)) > 0.05) return false;
+    if (Math.abs(cur.fan_mix - Number(sum.fan_mix ?? 50)) > 0.05) return false;
+    if (cur.sleep_frequency !== String(sum.sleep_frequency || "off")) return false;
+    if (Math.abs(cur.frequency_level - Number(sum.frequency_level || 0)) > 0.05) return false;
+    if (Math.abs(cur.telemetry_drift - Number(sum.telemetry_drift || 0)) > 0.05) return false;
+    const savedLayers = Array.isArray(sum.nature_layers) ? [...sum.nature_layers].sort() : [];
+    if (cur.nature_layers.length !== savedLayers.length) return false;
+    for (let i = 0; i < cur.nature_layers.length; i += 1) {
+      if (cur.nature_layers[i] !== savedLayers[i]) return false;
+      const k = cur.nature_layers[i];
+      const savedLvl = Number(sum.nature_levels?.[k] ?? 0);
+      if (Math.abs((cur.nature_levels[k] || 0) - savedLvl) > 0.05) return false;
+    }
+    return true;
+  }
+  return Boolean(exp.matches_current);
 }
 
 function computeLiveTelemetryPreview(station) {
@@ -1621,6 +1766,12 @@ class AetherNoiseCard extends HTMLElement {
     this._userPickedSpeaker = false;
     this._lastConfiguredDefaultSpeaker = "";
     this._selectedDuration = "0";
+    this._selectedExportBitrate = "128";
+    this._userPickedExportBitrate = false;
+    this._showPostDownloadCleanup = false;
+    this._exportActionPending = false;
+    this._lastExportStatus = "none";
+    this._lastExportGenMs = 0;
 
     this._previewAudio = null;
     this._previewBlobUrl = "";
@@ -2333,6 +2484,53 @@ class AetherNoiseCard extends HTMLElement {
       nextStation.nature_layer = normalizeNatureKey(nextStation.nature_layer);
       nextStation.nature_layers = getActiveNatureLayers(nextStation);
       nextStation.nature_levels = getNormalizedNatureLevels(nextStation);
+      nextStation.offline_export = {
+        ...deepClone(DEFAULT_OFFLINE_EXPORT_STATE),
+        ...deepClone(
+          payload.station.offline_export && typeof payload.station.offline_export === "object"
+            ? payload.station.offline_export
+            : {}
+        ),
+      };
+
+      const exp = nextStation.offline_export;
+      if (!this._userPickedExportBitrate && (exp.bitrate_kbps || exp.target_bitrate_kbps)) {
+        const candBr = String(exp.bitrate_kbps || exp.target_bitrate_kbps);
+        if (EXPORT_BITRATE_CHOICES.some((c) => c.value === candBr)) {
+          this._selectedExportBitrate = candBr;
+        }
+      }
+
+      const prevExpStatus = this._lastExportStatus;
+      const prevExpGenMs = this._lastExportGenMs;
+      const nextExpStatus = String(exp.status || (exp.exists ? "ready" : "none"));
+      const nextExpGenMs = Number(exp.generated_at_ms) || 0;
+
+      if (!exp.exists || exp.is_generating) {
+        this._showPostDownloadCleanup = false;
+      }
+      if (
+        nextExpStatus === "ready" &&
+        (prevExpStatus === "generating" ||
+          (this._pendingHaptics.has("export_generate") && nextExpGenMs > prevExpGenMs))
+      ) {
+        this._showPostDownloadCleanup = false;
+        if (this._confirmPendingHaptic("export_generate", "success")) {
+          this._setNotice("Offline ~1 hr MP3 export is ready to download.", "success", false);
+        }
+      } else if (nextExpStatus === "error" && prevExpStatus === "generating") {
+        if (this._pendingHaptics.has("export_generate")) {
+          this._pendingHaptics.delete("export_generate");
+          this._haptic("failure");
+          this._setNotice(
+            exp.last_error || "Offline MP3 export failed (previous file kept intact).",
+            "error",
+            false
+          );
+        }
+      }
+      this._lastExportStatus = nextExpStatus;
+      this._lastExportGenMs = nextExpGenMs;
 
       if (nextStation.base_type && nextStation.base_type !== "none") {
         this._lastNonZeroBaseType = nextStation.base_type;
@@ -2559,6 +2757,159 @@ class AetherNoiseCard extends HTMLElement {
       }
       this._haptic("failure");
       this._setNotice(err?.message || `Action '${action}' failed.`, "error", false);
+    }
+  }
+
+  async _handleGenerateOfflineExport() {
+    if (this._isControlLockedForCaller()) {
+      this._haptic("failure");
+      this._setNotice("Station controls are locked to Home Assistant Administrators.", "warning");
+      return;
+    }
+    if (!this._hass || typeof this._hass.callWS !== "function") {
+      this._setNotice("Home Assistant connection unavailable.", "warning");
+      return;
+    }
+    if (this._exportActionPending || this._station?.offline_export?.is_generating) {
+      return;
+    }
+
+    const bitrateKbps = Number(this._selectedExportBitrate) || 128;
+    this._showPostDownloadCleanup = false;
+    this._exportActionPending = true;
+    this._syncOfflineExportUi();
+    this._expectHapticConfirmation("export_generate", 300000);
+
+    try {
+      const res = await this._hass.callWS({
+        type: `${INTEGRATION_DOMAIN}/mutate`,
+        action: "generate_export",
+        payload: { bitrate_kbps: bitrateKbps },
+        op_id: `${CARD_PREFIX}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      });
+      if (res?.state) {
+        this._applyBackendPayload(res.state);
+      }
+      if (this._station?.offline_export?.is_generating) {
+        this._setNotice(
+          `Encoding ~1 hr seamless mono MP3 (${bitrateKbps} kbps CBR)...`,
+          "info",
+          false
+        );
+      } else if (this._station?.offline_export?.exists) {
+        this._confirmPendingHaptic("export_generate", "success");
+        this._setNotice("Offline ~1 hr MP3 export is ready to download.", "success", false);
+      }
+    } catch (err) {
+      this._pendingHaptics.delete("export_generate");
+      this._haptic("failure");
+      this._setNotice(
+        err?.message || "Unable to start offline MP3 export.",
+        "error",
+        false
+      );
+    } finally {
+      this._exportActionPending = false;
+      this._syncOfflineExportUi();
+    }
+  }
+
+  async _handleDownloadOfflineExport() {
+    if (!this._hass || typeof this._hass.callWS !== "function") {
+      this._setNotice("Home Assistant connection unavailable.", "warning");
+      return;
+    }
+    const exp = this._station?.offline_export;
+    if (!exp?.exists) {
+      this._haptic("warning");
+      this._setNotice("Generate an offline MP3 export first.", "warning", false);
+      return;
+    }
+
+    try {
+      const res = await this._hass.callWS({
+        type: `${INTEGRATION_DOMAIN}/mutate`,
+        action: "get_export_download_url",
+        payload: {},
+        op_id: `${CARD_PREFIX}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      });
+      if (res?.state) {
+        this._applyBackendPayload(res.state);
+      }
+      const rawUrl = String(res?.meta?.download_url || "").trim();
+      const resolvedUrl = resolveSignedEndpointUrl(rawUrl, this._hass);
+      if (!resolvedUrl || /^(?:javascript|data:text\/html)/i.test(resolvedUrl)) {
+        throw new Error("Unable to resolve a safe authenticated download URL.");
+      }
+
+      const filename = String(res?.meta?.filename || exp.filename || "aether-noise-offline.mp3");
+      const anchor = document.createElement("a");
+      anchor.href = resolvedUrl;
+      anchor.download = filename;
+      anchor.rel = "noopener";
+      anchor.style.display = "none";
+      const mountTarget = this.shadowRoot || document.body;
+      mountTarget.appendChild(anchor);
+      anchor.click();
+      setTimeout(() => {
+        try {
+          anchor.remove();
+        } catch (_) {}
+      }, 150);
+
+      this._showPostDownloadCleanup = true;
+      this._syncOfflineExportUi();
+      this._setNotice(
+        "Download started — file remains saved on server unless you delete it.",
+        "success",
+        false
+      );
+    } catch (err) {
+      this._haptic("failure");
+      this._setNotice(
+        err?.message || "Unable to download offline MP3 export.",
+        "error",
+        false
+      );
+    }
+  }
+
+  async _handleDeleteOfflineExport() {
+    if (this._isControlLockedForCaller()) {
+      this._haptic("failure");
+      this._setNotice("Station controls are locked to Home Assistant Administrators.", "warning");
+      return;
+    }
+    if (!this._hass || typeof this._hass.callWS !== "function") {
+      this._setNotice("Home Assistant connection unavailable.", "warning");
+      return;
+    }
+    if (this._exportActionPending) return;
+
+    this._exportActionPending = true;
+    this._syncOfflineExportUi();
+    try {
+      const res = await this._hass.callWS({
+        type: `${INTEGRATION_DOMAIN}/mutate`,
+        action: "delete_export",
+        payload: {},
+        op_id: `${CARD_PREFIX}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      });
+      this._showPostDownloadCleanup = false;
+      if (res?.state) {
+        this._applyBackendPayload(res.state);
+      }
+      this._setNotice("Deleted saved offline MP3 export from server.", "info", false);
+    } catch (err) {
+      this._haptic("failure");
+      this._setNotice(
+        err?.message || "Unable to delete offline MP3 export.",
+        "error",
+        false
+      );
+    } finally {
+      this._exportActionPending = false;
+      this._syncOfflineExportUi();
     }
   }
 
@@ -3486,6 +3837,123 @@ class AetherNoiseCard extends HTMLElement {
         .chip-stop-btn:hover {
           color: var(--an-error);
         }
+        .export-status-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+        }
+        .export-status-pill ha-icon {
+          --mdc-icon-size: 13px;
+        }
+        .export-status-pill[data-state="match"] {
+          background: color-mix(in srgb, var(--success-color, #43a047) 15%, var(--an-bg));
+          border-color: color-mix(in srgb, var(--success-color, #43a047) 48%, transparent);
+          color: var(--success-color, #43a047);
+        }
+        .export-status-pill[data-state="mismatch"] {
+          background: color-mix(in srgb, var(--warning-color, #ffa600) 16%, var(--an-bg));
+          border-color: color-mix(in srgb, var(--warning-color, #ffa600) 50%, transparent);
+          color: var(--warning-color, #ffa600);
+        }
+        .export-status-pill[data-state="generating"] {
+          background: color-mix(in srgb, var(--an-primary) 15%, var(--an-bg));
+          border-color: color-mix(in srgb, var(--an-primary) 48%, transparent);
+          color: var(--an-primary);
+        }
+        .export-status-pill[data-state="error"] {
+          background: color-mix(in srgb, var(--an-error) 14%, var(--an-bg));
+          border-color: color-mix(in srgb, var(--an-error) 46%, transparent);
+          color: var(--an-error);
+        }
+        .export-meta-block {
+          display: flex;
+          flex-direction: column;
+          gap: 2px;
+          min-width: 0;
+        }
+        .export-meta-primary {
+          font-size: 11.5px;
+          font-weight: 500;
+          color: var(--an-text);
+          font-variant-numeric: tabular-nums;
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .export-meta-secondary {
+          font-size: 11px;
+          color: var(--an-muted);
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .export-progress-track {
+          width: 100%;
+          height: 5px;
+          border-radius: 999px;
+          background: var(--an-bg);
+          border: 1px solid var(--an-border);
+          overflow: hidden;
+          box-sizing: border-box;
+        }
+        .export-progress-fill {
+          height: 100%;
+          width: 0%;
+          border-radius: 999px;
+          background: var(--an-primary);
+          transition: width 0.25s ease;
+        }
+        .export-controls-row {
+          display: flex;
+          flex-wrap: wrap;
+          gap: 6px;
+          align-items: center;
+        }
+        select.export-bitrate-select {
+          width: auto;
+          flex: 0 0 auto;
+          min-width: 84px;
+          max-width: 100%;
+        }
+        .export-gen-btn {
+          flex: 1 1 148px;
+          white-space: nowrap;
+        }
+        .export-controls-row ha-icon,
+        .export-cleanup-actions ha-icon {
+          --mdc-icon-size: 15px;
+        }
+        .export-cleanup-banner {
+          display: flex;
+          flex-wrap: wrap;
+          align-items: center;
+          justify-content: space-between;
+          gap: 8px;
+          padding: 7px 9px;
+          border-radius: 8px;
+          background: var(--an-bg);
+          border: 1px solid color-mix(in srgb, var(--an-primary) 38%, var(--an-border));
+          font-size: 11.5px;
+          color: var(--an-text);
+        }
+        .export-cleanup-banner[hidden] {
+          display: none !important;
+        }
+        .export-cleanup-text {
+          flex: 1 1 170px;
+          min-width: 0;
+        }
+        .export-cleanup-actions {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          flex-wrap: wrap;
+        }
+        .export-cleanup-btn {
+          padding: 4px 9px;
+          min-height: 27px;
+          font-size: 11.5px;
+        }
         .diag-strip {
           display: flex;
           flex-wrap: wrap;
@@ -4081,6 +4549,122 @@ class AetherNoiseCard extends HTMLElement {
                 <div class="active-chips" data-role="subscriber-chips"></div>
               </section>
 
+              <section
+                class="section-card"
+                data-role="offline-export-section"
+                aria-label="Offline Travel MP3 Export"
+              >
+                <div class="row-between">
+                  <span class="section-label">Offline Travel MP3 (~1 hr)</span>
+                  <span
+                    class="metric-pill export-status-pill"
+                    data-role="export-status-pill"
+                    data-state="none"
+                  >
+                    <ha-icon
+                      data-role="export-status-icon"
+                      icon="mdi:cloud-off-outline"
+                      aria-hidden="true"
+                    ></ha-icon>
+                    <span data-role="export-status-text">No Saved MP3</span>
+                  </span>
+                </div>
+                <div class="export-meta-block">
+                  <div class="export-meta-primary" data-role="export-meta-primary">
+                    Single-slot seamless mono loop · No offline file saved
+                  </div>
+                  <div class="export-meta-secondary" data-role="export-meta-secondary" hidden></div>
+                </div>
+                <div
+                  class="export-progress-track"
+                  data-role="export-progress-wrap"
+                  hidden
+                  aria-hidden="true"
+                >
+                  <div class="export-progress-fill" data-role="export-progress-fill"></div>
+                </div>
+                <div class="action-row export-controls-row">
+                  <select
+                    class="compact-select export-bitrate-select"
+                    data-role="export-bitrate-select"
+                    title="Offline MP3 Mono CBR Bitrate"
+                    aria-label="Offline MP3 Mono CBR Bitrate"
+                  ></select>
+                  <button
+                    type="button"
+                    class="btn-primary export-gen-btn"
+                    data-role="export-generate-btn"
+                    data-haptic="light"
+                    title="Generate ~1 Hour Seamless Mono MP3"
+                    aria-label="Generate ~1 Hour Seamless Mono MP3"
+                  >
+                    <ha-icon
+                      data-role="export-generate-icon"
+                      icon="mdi:file-music-outline"
+                      aria-hidden="true"
+                    ></ha-icon>
+                    <span data-role="export-generate-label">Generate (~1 hr MP3)</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-secondary"
+                    data-role="export-download-btn"
+                    data-haptic="light"
+                    title="Download Saved Offline MP3"
+                    aria-label="Download Saved Offline MP3"
+                    disabled
+                  >
+                    <ha-icon icon="mdi:download" aria-hidden="true"></ha-icon>
+                    <span>Download</span>
+                  </button>
+                  <button
+                    type="button"
+                    class="btn-danger"
+                    data-role="export-delete-btn"
+                    data-haptic="heavy"
+                    title="Delete Saved Offline MP3"
+                    aria-label="Delete Saved Offline MP3"
+                    disabled
+                  >
+                    <ha-icon icon="mdi:trash-can-outline" aria-hidden="true"></ha-icon>
+                    <span>Delete</span>
+                  </button>
+                </div>
+                <div
+                  class="export-cleanup-banner"
+                  data-role="export-cleanup-prompt"
+                  hidden
+                >
+                  <span class="export-cleanup-text">
+                    Download started. Delete server file now to free disk space?
+                  </span>
+                  <div class="export-cleanup-actions">
+                    <button
+                      type="button"
+                      class="btn-danger export-cleanup-btn"
+                      data-role="export-cleanup-delete"
+                      data-haptic="heavy"
+                      title="Delete Server Offline MP3 Immediately"
+                      aria-label="Delete Server Offline MP3 Immediately"
+                    >
+                      <ha-icon icon="mdi:trash-can-outline" aria-hidden="true"></ha-icon>
+                      <span>Delete Now</span>
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-secondary export-cleanup-btn"
+                      data-role="export-cleanup-keep"
+                      data-haptic="light"
+                      title="Keep Server File for Re-Download"
+                      aria-label="Keep Server File for Re-Download"
+                    >
+                      <ha-icon icon="mdi:check" aria-hidden="true"></ha-icon>
+                      <span>Keep</span>
+                    </button>
+                  </div>
+                </div>
+              </section>
+
               <div class="diag-strip" data-role="diag-strip">
                 <span data-role="diag-seed">Seed: --</span>
                 <span data-role="diag-buffer">Buffer: 0.0 s</span>
@@ -4352,6 +4936,17 @@ class AetherNoiseCard extends HTMLElement {
       opt.value = item.value;
       opt.textContent = item.label;
       durSelect.appendChild(opt);
+    }
+
+    const bitrateSelect = this.shadowRoot.querySelector('[data-role="export-bitrate-select"]');
+    if (bitrateSelect) {
+      for (const item of EXPORT_BITRATE_CHOICES) {
+        const opt = document.createElement("option");
+        opt.value = item.value;
+        opt.textContent = item.label;
+        bitrateSelect.appendChild(opt);
+      }
+      bitrateSelect.value = this._selectedExportBitrate || "128";
     }
     durSelect.value = this._selectedDuration;
   }
@@ -4961,6 +5556,53 @@ class AetherNoiseCard extends HTMLElement {
     this.shadowRoot.querySelector('[data-role="stop-all-btn"]').addEventListener("click", () => {
       this._invokeAction("stop_speakers", { fade_out_seconds: 5 });
     });
+
+    const exportBitrateSelect = this.shadowRoot.querySelector(
+      '[data-role="export-bitrate-select"]'
+    );
+    if (exportBitrateSelect) {
+      exportBitrateSelect.addEventListener("change", () => {
+        this._haptic("selection");
+        this._userPickedExportBitrate = true;
+        this._selectedExportBitrate = exportBitrateSelect.value || "128";
+      });
+    }
+
+    const exportGenBtn = this.shadowRoot.querySelector('[data-role="export-generate-btn"]');
+    if (exportGenBtn) {
+      exportGenBtn.addEventListener("click", () => {
+        this._handleGenerateOfflineExport();
+      });
+    }
+
+    const exportDownloadBtn = this.shadowRoot.querySelector('[data-role="export-download-btn"]');
+    if (exportDownloadBtn) {
+      exportDownloadBtn.addEventListener("click", () => {
+        this._handleDownloadOfflineExport();
+      });
+    }
+
+    const exportDeleteBtn = this.shadowRoot.querySelector('[data-role="export-delete-btn"]');
+    if (exportDeleteBtn) {
+      exportDeleteBtn.addEventListener("click", () => {
+        this._handleDeleteOfflineExport();
+      });
+    }
+
+    const cleanupDeleteBtn = this.shadowRoot.querySelector('[data-role="export-cleanup-delete"]');
+    if (cleanupDeleteBtn) {
+      cleanupDeleteBtn.addEventListener("click", () => {
+        this._handleDeleteOfflineExport();
+      });
+    }
+
+    const cleanupKeepBtn = this.shadowRoot.querySelector('[data-role="export-cleanup-keep"]');
+    if (cleanupKeepBtn) {
+      cleanupKeepBtn.addEventListener("click", () => {
+        this._showPostDownloadCleanup = false;
+        this._syncOfflineExportUi();
+      });
+    }
   }
 
   _syncDynamicNatureSliders(activeLayers, levels, locked) {
@@ -5482,6 +6124,171 @@ class AetherNoiseCard extends HTMLElement {
     if (stopAllBtn) stopAllBtn.disabled = locked || !st.is_broadcasting;
 
     this._renderSubscriberChips();
+    this._syncOfflineExportUi();
+  }
+
+  _syncOfflineExportUi() {
+    if (!this._domBuilt) return;
+    const st = this._station || DEFAULT_STATION_STATE;
+    const locked = this._isControlLockedForCaller();
+    const exp = st.offline_export || DEFAULT_OFFLINE_EXPORT_STATE;
+
+    const isGenerating = Boolean(exp.is_generating || exp.status === "generating");
+    const exists = Boolean(exp.exists);
+    const hasError = !isGenerating && Boolean(exp.last_error);
+    const matchesCurrent = exists && doesSavedExportMatchStation(exp, st);
+
+    const statusPill = this.shadowRoot.querySelector('[data-role="export-status-pill"]');
+    const statusIcon = this.shadowRoot.querySelector('[data-role="export-status-icon"]');
+    const statusText = this.shadowRoot.querySelector('[data-role="export-status-text"]');
+    const metaPrimary = this.shadowRoot.querySelector('[data-role="export-meta-primary"]');
+    const metaSecondary = this.shadowRoot.querySelector('[data-role="export-meta-secondary"]');
+    const progressWrap = this.shadowRoot.querySelector('[data-role="export-progress-wrap"]');
+    const progressFill = this.shadowRoot.querySelector('[data-role="export-progress-fill"]');
+    const bitrateSelect = this.shadowRoot.querySelector('[data-role="export-bitrate-select"]');
+    const genBtn = this.shadowRoot.querySelector('[data-role="export-generate-btn"]');
+    const genIcon = this.shadowRoot.querySelector('[data-role="export-generate-icon"]');
+    const genLabel = this.shadowRoot.querySelector('[data-role="export-generate-label"]');
+    const dlBtn = this.shadowRoot.querySelector('[data-role="export-download-btn"]');
+    const delBtn = this.shadowRoot.querySelector('[data-role="export-delete-btn"]');
+    const cleanupPrompt = this.shadowRoot.querySelector('[data-role="export-cleanup-prompt"]');
+    const cleanupDelBtn = this.shadowRoot.querySelector('[data-role="export-cleanup-delete"]');
+
+    if (bitrateSelect && this.shadowRoot.activeElement !== bitrateSelect) {
+      bitrateSelect.value = this._selectedExportBitrate || "128";
+    }
+    if (bitrateSelect) {
+      bitrateSelect.disabled = locked || isGenerating || this._exportActionPending;
+    }
+
+    const locale = this._hass?.locale?.language || undefined;
+    const savedLabel = String(exp.settings_summary?.label || "").trim();
+
+    if (isGenerating) {
+      const pct = clampNum(exp.progress_pct ?? 0, 0, 100);
+      if (statusPill) {
+        statusPill.dataset.state = "generating";
+        statusPill.title = "Encoding mono MP3 stream directly from NumPy via ffmpeg";
+      }
+      if (statusIcon) statusIcon.setAttribute("icon", "mdi:progress-clock");
+      if (statusText) statusText.textContent = `Encoding ${Math.round(pct)}%`;
+
+      const targetDur = formatExportDuration(exp.target_duration_seconds || 3600);
+      const targetBr = Number(exp.target_bitrate_kbps || this._selectedExportBitrate || 128);
+      if (metaPrimary) {
+        metaPrimary.textContent = `Rendering ${targetDur} seamless mono MP3 (${targetBr} kbps CBR)...`;
+      }
+      if (metaSecondary) {
+        if (exists) {
+          metaSecondary.textContent = `Previous file (${formatExportBytes(
+            exp.size_bytes
+          )}) stays intact until swap completes`;
+          metaSecondary.hidden = false;
+        } else {
+          metaSecondary.hidden = true;
+        }
+      }
+      if (progressWrap && progressFill) {
+        progressWrap.hidden = false;
+        progressFill.style.width = `${Math.max(3, pct)}%`;
+      }
+    } else if (exists) {
+      if (progressWrap) progressWrap.hidden = true;
+      if (statusPill) {
+        statusPill.dataset.state = matchesCurrent ? "match" : "mismatch";
+        statusPill.title = matchesCurrent
+          ? "Saved offline MP3 matches your current soundscape settings"
+          : "Mixer settings changed since this MP3 was generated — click Overwrite to update";
+      }
+      if (statusIcon) {
+        statusIcon.setAttribute(
+          "icon",
+          matchesCurrent ? "mdi:check-circle-outline" : "mdi:alert-circle-outline"
+        );
+      }
+      if (statusText) {
+        statusText.textContent = matchesCurrent ? "Matches Current" : "Settings Changed";
+      }
+
+      const sizeStr = formatExportBytes(exp.size_bytes);
+      const brStr = `${Number(exp.bitrate_kbps) || 128} kbps`;
+      const durStr = formatExportDuration(exp.duration_seconds || 3600);
+      const tsStr = formatExportTimestamp(exp.generated_at || exp.generated_at_ms, locale);
+      if (metaPrimary) {
+        metaPrimary.textContent = tsStr
+          ? `${sizeStr} · ${brStr} · ${durStr} · ${tsStr}`
+          : `${sizeStr} · ${brStr} · ${durStr}`;
+      }
+      if (metaSecondary) {
+        if (hasError) {
+          metaSecondary.textContent = `Last render failed (${exp.last_error}); previous MP3 preserved`;
+          metaSecondary.hidden = false;
+        } else if (savedLabel) {
+          metaSecondary.textContent = `Saved mix: ${savedLabel}`;
+          metaSecondary.hidden = false;
+        } else {
+          metaSecondary.hidden = true;
+        }
+      }
+    } else {
+      if (progressWrap) progressWrap.hidden = true;
+      if (statusPill) {
+        statusPill.dataset.state = hasError ? "error" : "none";
+        statusPill.title = hasError
+          ? String(exp.last_error || "Export error")
+          : "No offline MP3 export is currently saved on the server";
+      }
+      if (statusIcon) {
+        statusIcon.setAttribute(
+          "icon",
+          hasError ? "mdi:alert-octagon-outline" : "mdi:cloud-off-outline"
+        );
+      }
+      if (statusText) {
+        statusText.textContent = hasError ? "Export Failed" : "No Saved MP3";
+      }
+      if (metaPrimary) {
+        metaPrimary.textContent = hasError
+          ? String(exp.last_error || "Offline MP3 export failed.")
+          : "Single-slot seamless mono loop · No offline file saved";
+      }
+      if (metaSecondary) {
+        metaSecondary.hidden = true;
+      }
+    }
+
+    if (genBtn && genIcon && genLabel) {
+      genBtn.disabled = locked || isGenerating || this._exportActionPending;
+      if (isGenerating) {
+        genIcon.setAttribute("icon", "mdi:loading");
+        genLabel.textContent = "Encoding...";
+        genBtn.title = "Offline MP3 encoding in progress";
+        genBtn.setAttribute("aria-label", "Offline MP3 encoding in progress");
+      } else if (exists) {
+        genIcon.setAttribute("icon", "mdi:autorenew");
+        genLabel.textContent = "Overwrite (~1 hr MP3)";
+        genBtn.title = "Overwrite Saved Offline MP3 (~1 Hour Mono Loop)";
+        genBtn.setAttribute("aria-label", "Overwrite Saved Offline MP3 (~1 Hour Mono Loop)");
+      } else {
+        genIcon.setAttribute("icon", "mdi:file-music-outline");
+        genLabel.textContent = "Generate (~1 hr MP3)";
+        genBtn.title = "Generate ~1 Hour Seamless Mono MP3";
+        genBtn.setAttribute("aria-label", "Generate ~1 Hour Seamless Mono MP3");
+      }
+    }
+
+    if (dlBtn) {
+      dlBtn.disabled = !exists || this._exportActionPending;
+    }
+    if (delBtn) {
+      delBtn.disabled = locked || !exists || isGenerating || this._exportActionPending;
+    }
+    if (cleanupPrompt) {
+      cleanupPrompt.hidden = !(this._showPostDownloadCleanup && exists && !isGenerating);
+    }
+    if (cleanupDelBtn) {
+      cleanupDelBtn.disabled = locked || !exists || isGenerating || this._exportActionPending;
+    }
   }
 
   _renderSubscriberChips() {
@@ -5882,6 +6689,13 @@ class AetherNoiseCard extends HTMLElement {
     }
     if (legendBar) {
       legendBar.hidden = !this._config.show_visualizer;
+    }
+
+    const offlineExportSec = this.shadowRoot.querySelector(
+      '[data-role="offline-export-section"]'
+    );
+    if (offlineExportSec) {
+      offlineExportSec.hidden = this._config.show_offline_export === false;
     }
 
     const diagStrip = this.shadowRoot.querySelector('[data-role="diag-strip"]');

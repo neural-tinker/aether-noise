@@ -8,7 +8,7 @@ body:
     attributes:
       label: Integration Version
       description: Version shown in Settings -> Devices & Services -> Aether Noise or HACS / Marketplace
-      placeholder: "v1.0.4"
+      placeholder: "v1.0.5"
     validations:
       required: true
 

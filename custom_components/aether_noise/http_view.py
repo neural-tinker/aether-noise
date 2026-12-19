@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
+import os
 import re
 import struct
 import time
@@ -18,6 +19,8 @@ from .const import (
     BYTES_PER_SAMPLE,
     CHANNELS,
     DOMAIN,
+    EXPORT_DOWNLOAD_FILENAME,
+    EXPORT_URL_PATH,
     HTTP_CHUNK_SECONDS,
     HTTP_INITIAL_BURST_SECONDS,
     PREVIEW_URL_PATTERN,
@@ -369,3 +372,131 @@ class AetherNoisePreviewView(HomeAssistantView):
                 hdrs.CONTENT_LENGTH: str(total),
             },
         )
+
+
+_EXPORT_CHUNK_READ_BYTES = 65536
+_EXPORT_HEADERS: dict[str, str] = {
+    hdrs.CONTENT_TYPE: "audio/mpeg",
+    hdrs.CONTENT_DISPOSITION: f'attachment; filename="{EXPORT_DOWNLOAD_FILENAME}"',
+    hdrs.CACHE_CONTROL: "private, no-cache, max-age=0, must-revalidate",
+    hdrs.PRAGMA: "no-cache",
+    hdrs.ACCEPT_RANGES: "bytes",
+    "X-Content-Type-Options": "nosniff",
+}
+
+
+class AetherNoiseExportView(HomeAssistantView):
+    """Serve the single-slot offline MP3 export with `requires_auth = True` and cache-busting headers.
+
+    Streams directly from an open file descriptor in 64 KB chunks (supporting `HEAD`, `200 OK`,
+    and `206 Partial Content` byte ranges) so mobile browsers and Companion Apps download
+    ~1 hour MP3 exports without buffering the full file in Home Assistant RAM and without
+    corruption even if an atomic `os.replace` overwrite occurs mid-download.
+    """
+
+    url = EXPORT_URL_PATH
+    name = "api:aether_noise:export"
+    requires_auth = True
+
+    def _resolve_export_file(self, request: web.Request):
+        hass: HomeAssistant = request.app[KEY_HASS]
+        domain_data = hass.data.get(DOMAIN)
+        if not isinstance(domain_data, dict):
+            return hass, None
+        coordinator: AetherNoiseStationCoordinator | None = domain_data.get(
+            "coordinator"
+        )
+        if coordinator is None:
+            return hass, None
+        return hass, coordinator.exporter.get_valid_mp3_file()
+
+    async def head(self, request: web.Request) -> web.Response:
+        """Answer preflight HEAD probes with exact MP3 Content-Length and private headers."""
+        _hass, resolved = self._resolve_export_file(request)
+        if resolved is None:
+            return web.Response(status=404, text="No saved offline MP3 export found")
+        _mp3_path, meta = resolved
+        size_bytes = int(meta.get("size_bytes") or 0)
+        etag_val = f"{meta.get('generated_at_ms') or 0}_{str(meta.get('settings_hash') or '')[:8]}".rstrip("_")
+        headers = {
+            **_EXPORT_HEADERS,
+            hdrs.CONTENT_LENGTH: str(size_bytes),
+            hdrs.ETAG: f'"{etag_val}"',
+        }
+        return web.Response(status=200, headers=headers)
+
+    async def get(self, request: web.Request) -> web.StreamResponse:
+        """Stream full 200 OK or 206 Partial Content MP3 bytes for browser/Companion App download."""
+        hass, resolved = self._resolve_export_file(request)
+        if resolved is None:
+            return web.Response(status=404, text="No saved offline MP3 export found")
+
+        mp3_path, meta = resolved
+        try:
+            fh = await hass.async_add_executor_job(mp3_path.open, "rb")
+        except OSError:
+            return web.Response(status=404, text="No saved offline MP3 export found")
+
+        try:
+            total = await hass.async_add_executor_job(
+                lambda: int(os.fstat(fh.fileno()).st_size)
+            )
+            if total <= 0:
+                return web.Response(status=404, text="No saved offline MP3 export found")
+
+            etag_val = f"{meta.get('generated_at_ms') or 0}_{str(meta.get('settings_hash') or '')[:8]}".rstrip("_")
+            base_headers = {
+                **_EXPORT_HEADERS,
+                hdrs.ETAG: f'"{etag_val}"',
+            }
+
+            raw_range = (
+                request.headers.get(hdrs.RANGE)
+                if hasattr(request, "headers") and request.headers is not None
+                else None
+            )
+            byte_range = _parse_byte_range(raw_range, total)
+            if byte_range is not None:
+                start, end = byte_range
+                if start < 0:
+                    return web.Response(
+                        status=416,
+                        headers={
+                            **base_headers,
+                            hdrs.CONTENT_RANGE: f"bytes */{total}",
+                        },
+                        text="Requested byte range is not satisfiable",
+                    )
+                status_code = 206
+                remaining = (end - start) + 1
+                resp_headers = {
+                    **base_headers,
+                    hdrs.CONTENT_RANGE: f"bytes {start}-{end}/{total}",
+                    hdrs.CONTENT_LENGTH: str(remaining),
+                }
+                await hass.async_add_executor_job(fh.seek, start)
+            else:
+                status_code = 200
+                remaining = total
+                resp_headers = {
+                    **base_headers,
+                    hdrs.CONTENT_LENGTH: str(total),
+                }
+
+            response = web.StreamResponse(
+                status=status_code,
+                headers=resp_headers,
+            )
+            await response.prepare(request)
+
+            while remaining > 0:
+                to_read = min(_EXPORT_CHUNK_READ_BYTES, remaining)
+                chunk = await hass.async_add_executor_job(fh.read, to_read)
+                if not chunk:
+                    break
+                await response.write(chunk)
+                remaining -= len(chunk)
+
+            return response
+        finally:
+            await hass.async_add_executor_job(fh.close)

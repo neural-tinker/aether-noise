@@ -1104,7 +1104,12 @@ class AetherNoiseEngine:
         eff_mix = min(1.0, max_w * (1.0 + 0.07 * min(2, len(weighted_sources) - 1)))
         return unit_bus, eff_mix
 
-    def generate_chunk(self, num_samples: int) -> np.ndarray:
+    def generate_chunk(
+        self,
+        num_samples: int,
+        *,
+        apply_limiter: bool = True,
+    ) -> np.ndarray:
         """Synthesize `num_samples` of click-free float32 mono audio in [-1.0, 1.0]."""
         if num_samples <= 0:
             return np.zeros(0, dtype=np.float32)
@@ -1139,6 +1144,10 @@ class AetherNoiseEngine:
             )
             combined = combined + monaural
 
+        if not apply_limiter:
+            return np.nan_to_num(combined, nan=0.0, posinf=0.0, neginf=0.0).astype(
+                np.float32, copy=False
+            )
         return soft_limit(combined)
 
 

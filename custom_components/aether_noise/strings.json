@@ -189,6 +189,24 @@
           "description": "Optional drift percentage override (0 to 100) for previewing telemetry influence."
         }
       }
+    },
+    "generate_export": {
+      "name": "Generate offline MP3 export",
+      "description": "Render a single-slot seamless mono MP3 loop directly from NumPy through ffmpeg and atomically overwrite any previous offline export.",
+      "fields": {
+        "bitrate_kbps": {
+          "name": "MP3 bitrate",
+          "description": "Constant mono MP3 bitrate in kbps (96, 128, or 192)."
+        },
+        "duration_minutes": {
+          "name": "Export duration",
+          "description": "Duration of the rendered offline loop in minutes (default 60 minutes for 1 hour)."
+        }
+      }
+    },
+    "delete_export": {
+      "name": "Delete offline MP3 export",
+      "description": "Delete the saved single-slot offline MP3 export file and its metadata sidecar to reclaim disk space."
     }
   }
 }

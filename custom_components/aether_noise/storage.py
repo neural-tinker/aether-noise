@@ -10,6 +10,7 @@ import copy
 from pathlib import Path
 import re
 import secrets
+import shutil
 import time
 from typing import Any
 
@@ -47,6 +48,13 @@ from .const import (
     DEFAULT_NATURE_LEVELS,
     DEFAULT_STATION_SETTINGS,
     DEFAULT_STOP_FADE_SECONDS,
+    EXPORT_BITRATE_OPTIONS,
+    EXPORT_DEFAULT_BITRATE_KBPS,
+    EXPORT_DEFAULT_DURATION_SECONDS,
+    EXPORT_DOWNLOAD_FILENAME,
+    EXPORT_MAX_DURATION_MINUTES,
+    EXPORT_MIN_DURATION_MINUTES,
+    EXPORT_URL_PATH,
     LEGACY_NATURE_ALIASES,
     MAX_CARD_SETTINGS_ENTRIES,
     MAX_FADE_IN_SECONDS,
@@ -84,6 +92,7 @@ from .engine import (
     clamp_float,
     warmth_to_alpha,
 )
+from .export import OfflineExportManager, resolve_export_dir
 from .telemetry import TelemetrySnapshot, async_snapshot_telemetry, compute_daily_seed
 from .watchdog import SpeakerWatchdogManager
 
@@ -303,16 +312,22 @@ def _normalize_card_settings_map(raw_map: Any) -> dict[str, dict[str, Any]]:
 
 
 async def async_remove_all_storage(hass: HomeAssistant) -> None:
-    """Completely remove `.storage/aether_noise` on integration removal."""
+    """Completely remove `.storage/aether_noise` and `.storage/aether_noise_exports` on integration removal."""
     store: Store[dict[str, Any]] = Store(hass, STORAGE_VERSION, STORAGE_KEY)
     with suppress(Exception):
         await store.async_remove()
     json_path = Path(hass.config.path(STORAGE_DIR, STORAGE_KEY))
-    await hass.async_add_executor_job(lambda: json_path.unlink(missing_ok=True))
+    export_dir = resolve_export_dir(hass)
+
+    def _cleanup_disk() -> None:
+        json_path.unlink(missing_ok=True)
+        shutil.rmtree(export_dir, ignore_errors=True)
+
+    await hass.async_add_executor_job(_cleanup_disk)
 
 
 class AetherNoiseStationCoordinator:
-    """Central runtime coordinator linking ConfigEntry, Store, Broadcaster, Watchdog, Entities, and WS."""
+    """Central runtime coordinator linking ConfigEntry, Store, Broadcaster, Watchdog, Exporter, Entities, and WS."""
 
     def __init__(
         self,
@@ -356,6 +371,10 @@ class AetherNoiseStationCoordinator:
             on_wake_snapshot=self._async_wake_telemetry_params,
         )
         self.watchdog.set_config_getter(self.get_merged_config)
+        self.exporter = OfflineExportManager(
+            hass,
+            on_change=self._notify_subscribers,
+        )
 
     @property
     def random_override_active(self) -> bool:
@@ -475,6 +494,7 @@ class AetherNoiseStationCoordinator:
                 }
             if self.entry is not None:
                 self.attach_entry(self.entry)
+            await self.exporter.async_initialize()
             self._loaded = True
 
         await self.async_refresh_telemetry_preview()
@@ -799,7 +819,42 @@ class AetherNoiseStationCoordinator:
             "last_error": self.watchdog.last_error,
             "telemetry_summary": dict(snap.telemetry_inputs) if snap else {},
             "effective_params": eff_params.to_dict(),
+            "offline_export": self.exporter.get_status_payload(active_mixer),
         }
+
+    async def async_generate_offline_export(
+        self,
+        *,
+        bitrate_kbps: int = EXPORT_DEFAULT_BITRATE_KBPS,
+        duration_seconds: float = EXPORT_DEFAULT_DURATION_SECONDS,
+        wait: bool = True,
+    ) -> dict[str, Any]:
+        """Render or overwrite the single-slot offline MP3 export for the active station mix."""
+        await self.async_load()
+        if (
+            self.random_override_active
+            and self._ephemeral_params is not None
+            and self._ephemeral_mixer is not None
+        ):
+            params = SoundscapeParams(**self._ephemeral_params.to_dict())
+            mixer_snapshot = copy.deepcopy(self._ephemeral_mixer)
+        else:
+            snap = await self.async_refresh_telemetry_preview()
+            params = SoundscapeParams(**snap.effective_params.to_dict())
+            mixer_snapshot = copy.deepcopy(self._data["station_settings"])
+
+        return await self.exporter.async_generate_export(
+            params=params,
+            mixer_snapshot=mixer_snapshot,
+            bitrate_kbps=int(bitrate_kbps),
+            duration_seconds=float(duration_seconds),
+            wait=wait,
+        )
+
+    async def async_delete_offline_export(self) -> bool:
+        """Delete the saved single-slot offline MP3 export and sidecar JSON."""
+        await self.async_load()
+        return await self.exporter.async_delete_export()
 
     def get_state_for_user(self, _user_id: str | None = None) -> dict[str, Any]:
         """Return full JSON-serializable state for WebSocket `get_state` and `subscribe`."""
@@ -940,6 +995,20 @@ class AetherNoiseStationCoordinator:
             self._notify_subscribers()
             return self.get_state_for_user(user_id), {"revision": self._data["revision"]}
 
+        if action == "get_export_download_url":
+            valid_export = self.exporter.get_valid_mp3_file()
+            if valid_export is None:
+                raise KeyError("No saved offline MP3 export exists.")
+            _mp3_path, exp_meta = valid_export
+            gen_ms = int(exp_meta.get("generated_at_ms") or _now_ms())
+            shash = str(exp_meta.get("settings_hash") or "")[:8]
+            cache_ver = f"{gen_ms}_{shash}" if shash else str(gen_ms)
+            meta["export_raw_path"] = f"{EXPORT_URL_PATH}?v={cache_ver}"
+            meta["cache_version"] = cache_ver
+            meta["filename"] = EXPORT_DOWNLOAD_FILENAME
+            meta["size_bytes"] = int(exp_meta.get("size_bytes") or 0)
+            return self.get_state_for_user(user_id), meta
+
         if admin_control_locked and not is_admin:
             raise Unauthorized
 
@@ -1056,6 +1125,51 @@ class AetherNoiseStationCoordinator:
                 self._record_op_locked(op_id)
             return self.get_state_for_user(user_id), meta
 
+        if action == "generate_export":
+            raw_bitrate = payload.get("bitrate_kbps", EXPORT_DEFAULT_BITRATE_KBPS)
+            try:
+                bitrate_kbps = int(raw_bitrate)
+            except (TypeError, ValueError) as err:
+                raise ValueError("Invalid bitrate_kbps value") from err
+            if bitrate_kbps not in EXPORT_BITRATE_OPTIONS:
+                raise ValueError(
+                    f"bitrate_kbps must be one of {list(EXPORT_BITRATE_OPTIONS)}"
+                )
+
+            if payload.get("duration_seconds") is not None:
+                dur_sec = clamp_float(
+                    float(payload["duration_seconds"]),
+                    5.0,
+                    float(EXPORT_MAX_DURATION_MINUTES * 60),
+                )
+            elif payload.get("duration_minutes") is not None:
+                dur_min = clamp_float(
+                    float(payload["duration_minutes"]),
+                    float(EXPORT_MIN_DURATION_MINUTES),
+                    float(EXPORT_MAX_DURATION_MINUTES),
+                )
+                dur_sec = round(dur_min * 60.0, 2)
+            else:
+                dur_sec = float(EXPORT_DEFAULT_DURATION_SECONDS)
+
+            wait_done = bool(payload.get("wait", False))
+            res_meta = await self.async_generate_offline_export(
+                bitrate_kbps=bitrate_kbps,
+                duration_seconds=dur_sec,
+                wait=wait_done,
+            )
+            meta["export"] = res_meta
+            async with self._lock:
+                self._record_op_locked(op_id)
+            return self.get_state_for_user(user_id), meta
+
+        if action == "delete_export":
+            deleted = await self.async_delete_offline_export()
+            meta["deleted"] = deleted
+            async with self._lock:
+                self._record_op_locked(op_id)
+            return self.get_state_for_user(user_id), meta
+
         raise ValueError(f"Unsupported mutation action: {action}")
 
     def _record_op_locked(self, op_id: str | None) -> None:
@@ -1064,7 +1178,7 @@ class AetherNoiseStationCoordinator:
             self._data["processed_ops"] = list(self._processed_ops)
 
     async def async_unload(self) -> None:
-        """Stop pulse timer, tear down watchdogs and DSP worker thread, and detach listeners."""
+        """Stop pulse timer, tear down watchdogs, exporter, and DSP worker thread, and detach listeners."""
         if self._unsub_pulse is not None:
             with suppress(Exception):
                 self._unsub_pulse()
@@ -1072,5 +1186,6 @@ class AetherNoiseStationCoordinator:
         self._preview_cache.clear()
         self._ephemeral_mixer = None
         self._ephemeral_params = None
+        await self.exporter.async_shutdown()
         await self.watchdog.async_shutdown()
         self._listeners.clear()

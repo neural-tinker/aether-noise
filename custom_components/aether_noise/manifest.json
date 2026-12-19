@@ -2,6 +2,7 @@
   "domain": "aether_noise",
   "name": "Aether Noise",
   "after_dependencies": [
+    "ffmpeg",
     "network",
     "recorder"
   ],
@@ -25,5 +26,5 @@
     "numpy>=1.26.0"
   ],
   "single_config_entry": true,
-  "version": "1.0.4"
+  "version": "1.0.5"
 }

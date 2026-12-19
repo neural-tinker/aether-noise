@@ -26,6 +26,7 @@ from homeassistant.helpers.typing import ConfigType
 import voluptuous as vol
 
 from .const import (
+    ATTR_BITRATE_KBPS,
     ATTR_DURATION_MINUTES,
     ATTR_FADE_IN_SECONDS,
     ATTR_FADE_OUT_SECONDS,
@@ -33,8 +34,15 @@ from .const import (
     ATTR_WATCHDOG_MODE,
     CARD_SLUG,
     DEFAULT_STOP_FADE_SECONDS,
+    DELETE_EXPORT_UI_DESCRIPTION,
     DOMAIN,
+    EXPORT_BITRATE_OPTIONS,
+    EXPORT_DEFAULT_BITRATE_KBPS,
+    EXPORT_DEFAULT_DURATION_MINUTES,
+    EXPORT_MAX_DURATION_MINUTES,
+    EXPORT_MIN_DURATION_MINUTES,
     FRONTEND_SCRIPT_URL,
+    GENERATE_EXPORT_UI_DESCRIPTION,
     MAX_DURATION_MINUTES,
     MAX_FADE_IN_SECONDS,
     MAX_STOP_FADE_SECONDS,
@@ -44,6 +52,8 @@ from .const import (
     MIN_TELEMETRY_DRIFT,
     PREVIEW_SOUNDSCAPE_UI_DESCRIPTION,
     RANDOM_UI_DESCRIPTION,
+    SERVICE_DELETE_EXPORT,
+    SERVICE_GENERATE_EXPORT,
     SERVICE_PREVIEW_SOUNDSCAPE,
     SERVICE_RANDOM,
     SERVICE_START,
@@ -53,7 +63,11 @@ from .const import (
     STOP_UI_DESCRIPTION,
     WATCHDOG_MODE_OPTIONS,
 )
-from .http_view import AetherNoisePreviewView, AetherNoiseStreamView
+from .http_view import (
+    AetherNoiseExportView,
+    AetherNoisePreviewView,
+    AetherNoiseStreamView,
+)
 from .storage import AetherNoiseStationCoordinator, async_remove_all_storage
 from .websocket_api import async_register_websocket_commands
 
@@ -113,6 +127,28 @@ SERVICE_PREVIEW_SCHEMA = vol.Schema(
         ),
     }
 )
+
+SERVICE_GENERATE_EXPORT_SCHEMA = vol.Schema(
+    {
+        vol.Optional(
+            ATTR_BITRATE_KBPS, default=EXPORT_DEFAULT_BITRATE_KBPS
+        ): vol.All(
+            vol.Coerce(int),
+            vol.In(list(EXPORT_BITRATE_OPTIONS)),
+        ),
+        vol.Optional(
+            ATTR_DURATION_MINUTES, default=EXPORT_DEFAULT_DURATION_MINUTES
+        ): vol.All(
+            vol.Coerce(float),
+            vol.Range(
+                min=float(EXPORT_MIN_DURATION_MINUTES),
+                max=float(EXPORT_MAX_DURATION_MINUTES),
+            ),
+        ),
+    }
+)
+
+SERVICE_DELETE_EXPORT_SCHEMA = vol.Schema({})
 
 
 async def _async_resolve_target_media_players(
@@ -251,6 +287,24 @@ def _register_services(
             "effective_params": snapshot.effective_params.to_dict(),
         }
 
+    async def _async_handle_generate_export(call: ServiceCall) -> None:
+        bitrate = int(
+            call.data.get(ATTR_BITRATE_KBPS, EXPORT_DEFAULT_BITRATE_KBPS)
+        )
+        dur_minutes = float(
+            call.data.get(
+                ATTR_DURATION_MINUTES, EXPORT_DEFAULT_DURATION_MINUTES
+            )
+        )
+        await coordinator.async_generate_offline_export(
+            bitrate_kbps=bitrate,
+            duration_seconds=round(dur_minutes * 60.0, 2),
+            wait=True,
+        )
+
+    async def _async_handle_delete_export(_call: ServiceCall) -> None:
+        await coordinator.async_delete_offline_export()
+
     hass.services.async_register(
         DOMAIN, SERVICE_START, _async_handle_start, schema=SERVICE_START_SCHEMA
     )
@@ -278,6 +332,32 @@ def _register_services(
         DOMAIN,
         SERVICE_PREVIEW_SOUNDSCAPE,
         PREVIEW_SOUNDSCAPE_UI_DESCRIPTION,
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_GENERATE_EXPORT,
+        _async_handle_generate_export,
+        schema=SERVICE_GENERATE_EXPORT_SCHEMA,
+    )
+    async_set_service_schema(
+        hass,
+        DOMAIN,
+        SERVICE_GENERATE_EXPORT,
+        GENERATE_EXPORT_UI_DESCRIPTION,
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_DELETE_EXPORT,
+        _async_handle_delete_export,
+        schema=SERVICE_DELETE_EXPORT_SCHEMA,
+    )
+    async_set_service_schema(
+        hass,
+        DOMAIN,
+        SERVICE_DELETE_EXPORT,
+        DELETE_EXPORT_UI_DESCRIPTION,
     )
 
 
@@ -333,6 +413,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
                 )
             hass.http.register_view(AetherNoiseStreamView())
             hass.http.register_view(AetherNoisePreviewView())
+            hass.http.register_view(AetherNoiseExportView())
         async_register_websocket_commands(hass)
         hass.data[_ROUTES_REGISTERED_KEY] = True
 
@@ -358,6 +439,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         SERVICE_RANDOM,
         SERVICE_STOP,
         SERVICE_PREVIEW_SOUNDSCAPE,
+        SERVICE_GENERATE_EXPORT,
+        SERVICE_DELETE_EXPORT,
     ):
         if hass.services.has_service(DOMAIN, svc):
             hass.services.async_remove(DOMAIN, svc)
@@ -373,7 +456,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
-    """Cleanly remove auto-registered Lovelace resource and `.storage/aether_noise`."""
+    """Cleanly remove auto-registered Lovelace resource, `.storage/aether_noise`, and `.storage/aether_noise_exports`."""
     extra_urls = hass.data.get(frontend.DATA_EXTRA_MODULE_URL)
     if hasattr(extra_urls, "discard"):
         extra_urls.discard(FRONTEND_SCRIPT_URL)

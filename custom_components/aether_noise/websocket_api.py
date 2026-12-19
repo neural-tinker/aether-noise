@@ -12,10 +12,14 @@ from homeassistant.components.http.auth import (
 )
 from homeassistant.components.websocket_api import ActiveConnection
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import Unauthorized
+from homeassistant.exceptions import HomeAssistantError, Unauthorized
 import voluptuous as vol
 
-from .const import DOMAIN, PREVIEW_SIGN_EXPIRATION_SECONDS
+from .const import (
+    DOMAIN,
+    EXPORT_SIGN_EXPIRATION_SECONDS,
+    PREVIEW_SIGN_EXPIRATION_SECONDS,
+)
 from .storage import AetherNoiseStationCoordinator
 
 
@@ -26,26 +30,28 @@ def _get_coordinator(hass: HomeAssistant) -> AetherNoiseStationCoordinator | Non
     return domain_data.get("coordinator")
 
 
-def _sign_preview_path_for_caller(
+def _sign_path_for_caller(
     hass: HomeAssistant,
     raw_path: str,
     connection: ActiveConnection,
+    *,
+    expiration_seconds: int = PREVIEW_SIGN_EXPIRATION_SECONDS,
 ) -> str:
-    """Issue a short-lived per-caller signed preview WAV URL (`?authSig=...`)."""
+    """Issue a short-lived per-caller signed URL (`?authSig=...`), preserving any `?v=` query parameter."""
     refresh_token_id = getattr(connection, "refresh_token_id", None)
     try:
         if refresh_token_id:
             return async_sign_path(
                 hass,
                 raw_path,
-                timedelta(seconds=PREVIEW_SIGN_EXPIRATION_SECONDS),
+                timedelta(seconds=expiration_seconds),
                 refresh_token_id=refresh_token_id,
             )
         use_content_user = HTTP_AUTH_STORAGE_KEY in hass.data
         return async_sign_path(
             hass,
             raw_path,
-            timedelta(seconds=PREVIEW_SIGN_EXPIRATION_SECONDS),
+            timedelta(seconds=expiration_seconds),
             use_content_user=use_content_user,
         )
     except Exception:
@@ -173,12 +179,33 @@ async def ws_mutate(
             str(err),
         )
         return
+    except HomeAssistantError as err:
+        connection.send_error(
+            msg["id"],
+            websocket_api.ERR_HOME_ASSISTANT_ERROR,
+            str(err),
+        )
+        return
 
     raw_preview_path = meta.pop("preview_raw_path", None)
     if isinstance(raw_preview_path, str) and raw_preview_path:
-        signed_url = _sign_preview_path_for_caller(hass, raw_preview_path, connection)
+        signed_url = _sign_path_for_caller(
+            hass,
+            raw_preview_path,
+            connection,
+            expiration_seconds=PREVIEW_SIGN_EXPIRATION_SECONDS,
+        )
         if isinstance(meta.get("preview"), dict):
             meta["preview"]["preview_url"] = signed_url
         meta["preview_url"] = signed_url
+
+    raw_export_path = meta.pop("export_raw_path", None)
+    if isinstance(raw_export_path, str) and raw_export_path:
+        meta["download_url"] = _sign_path_for_caller(
+            hass,
+            raw_export_path,
+            connection,
+            expiration_seconds=EXPORT_SIGN_EXPIRATION_SECONDS,
+        )
 
     connection.send_result(msg["id"], {"state": state, "meta": meta})
