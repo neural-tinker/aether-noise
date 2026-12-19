@@ -99,12 +99,67 @@ async def async_setup_entry(
 ) -> None:
     """Set up Aether Noise Select entities from a ConfigEntry."""
     coordinator: AetherNoiseStationCoordinator = hass.data[DOMAIN]["coordinator"]
-    async_add_entities(
-        [
+    entities: list[SelectEntity] = [
+        AetherNoisePresetSelectEntity(coordinator, entry),
+        *[
             AetherNoiseSelectEntity(coordinator, entry, desc)
             for desc in SELECT_DESCRIPTIONS
-        ]
-    )
+        ],
+    ]
+    async_add_entities(entities)
+
+
+class AetherNoisePresetSelectEntity(SelectEntity):
+    """Dynamic Select entity listing all saved Aether Noise presets (including Default)."""
+
+    _attr_has_entity_name = True
+    _attr_should_poll = False
+    _attr_translation_key = "preset"
+    _attr_name = "Preset"
+    _attr_icon = "mdi:bookmark-music-outline"
+
+    def __init__(
+        self,
+        coordinator: AetherNoiseStationCoordinator,
+        entry: ConfigEntry,
+    ) -> None:
+        self._coordinator = coordinator
+        self._attr_unique_id = f"{entry.entry_id}_preset"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name=STATION_TITLE,
+            manufacturer="Neural Tinker",
+            model="Procedural Sleep Soundscape Station",
+            sw_version=VERSION,
+            entry_type=DeviceEntryType.SERVICE,
+        )
+
+    @property
+    def options(self) -> list[str]:
+        """Return ordered display names of all saved presets."""
+        return self._coordinator.preset_names
+
+    @property
+    def current_option(self) -> str | None:
+        """Return the active preset display name."""
+        return str(self._coordinator.get_active_preset_entry()["name"])
+
+    async def async_select_option(self, option: str) -> None:
+        """Select the chosen preset and auto-adjust station mixer parameters."""
+        resolved = self._coordinator.resolve_preset(option)
+        if resolved is None:
+            raise ValueError(f"Invalid preset '{option}' for {self.entity_id}")
+        await self._coordinator.async_select_preset(str(resolved["id"]))
+
+    async def async_added_to_hass(self) -> None:
+        """Subscribe to station updates when added to Home Assistant."""
+        self.async_on_remove(
+            self._coordinator.async_subscribe(self._handle_station_update)
+        )
+
+    @callback
+    def _handle_station_update(self) -> None:
+        self.async_write_ha_state()
 
 
 class AetherNoiseSelectEntity(SelectEntity):

@@ -136,6 +136,14 @@ const SANDBOX_MDI_PATHS = Object.freeze({
     "M21 7L9 19L3.5 13.5L4.91 12.09L9 16.17L19.59 5.59L21 7Z",
   "mdi:content-save-outline":
     "M17 3H5A2 2 0 0 0 3 5V19A2 2 0 0 0 5 21H19A2 2 0 0 0 21 19V7L17 3M19 19H5V5H16.17L19 7.83V19M12 12A3 3 0 1 0 15 15A3 3 0 0 0 12 12M6 6H15V10H6V6Z",
+  "mdi:bookmark-music-outline":
+    "M17 3H7A2 2 0 0 0 5 5V21L12 18L19 21V5A2 2 0 0 0 17 3M17 18L12 15.82L7 18V5H17V18M12.5 7V11.27A2 2 0 1 0 14 13.2V8.5H16V7H12.5Z",
+  "mdi:bookmark-plus-outline":
+    "M17 18V5H7V18L12 15.82L17 18M17 3A2 2 0 0 1 19 5V21L12 18L5 21V5C5 3.89 5.9 3 7 3H17M11 7H13V9H15V11H13V13H11V11H9V9H11V7Z",
+  "mdi:pencil-outline":
+    "M14.06 9L15 9.94L5.92 19H5V18.08L14.06 9M17.66 3C17.41 3 17.15 3.1 16.96 3.29L15.13 5.12L18.88 8.87L20.71 7.04C21.1 6.65 21.1 6 20.71 5.63L18.37 3.29C18.17 3.09 17.92 3 17.66 3M14.06 6.19L3 17.25V21H6.75L17.81 9.94L14.06 6.19Z",
+  "mdi:delete-outline":
+    "M6 19A2 2 0 0 0 8 21H16A2 2 0 0 0 18 19V7H6V19M8 9H16V19H8V9M15.5 4L14.5 3H9.5L8.5 4H5V6H19V4H15.5Z",
 });
 
 function resolveSandboxMdiPath(iconName) {
@@ -2034,27 +2042,60 @@ class FakePythonIntegrationBackend {
     summary.carrier_hz_nudge_applied = carrierHzNudgeApplied;
     st.telemetry_summary = summary;
 
+    const validNatureKeys = ["ocean", "rain", "thunder", "wind"];
+    const defaultNatureLevels = { ocean: 35, rain: 50, thunder: 35, wind: 35 };
     const rawLevels = st.nature_levels && typeof st.nature_levels === "object" ? st.nature_levels : null;
-    const levels = { ocean: 0, rain: 0, thunder: 0, wind: 0 };
+    const levels = { ...defaultNatureLevels };
     if (rawLevels) {
-      for (const k of ["ocean", "rain", "thunder", "wind"]) {
-        levels[k] = Math.max(0, Math.min(100, Number(rawLevels[k] ?? 0)));
+      for (const k of validNatureKeys) {
+        if (rawLevels[k] !== undefined && Number.isFinite(Number(rawLevels[k]))) {
+          levels[k] = Math.max(0, Math.min(100, Number(rawLevels[k])));
+        }
       }
       if (rawLevels.rain_thunder !== undefined && rawLevels.thunder === undefined) {
         levels.thunder = Math.max(0, Math.min(100, Number(rawLevels.rain_thunder)));
       }
+    }
+    let activeLayers = [];
+    if (Array.isArray(st.nature_layers)) {
+      for (const rawK of st.nature_layers) {
+        const k = rawK === "rain_thunder" ? "thunder" : String(rawK || "").trim();
+        if (validNatureKeys.includes(k) && !activeLayers.includes(k)) {
+          activeLayers.push(k);
+        }
+      }
     } else if (st.nature_layer && st.nature_layer !== "none") {
-      const key = st.nature_layer === "rain_thunder" ? "thunder" : st.nature_layer;
-      if (key in levels) levels[key] = Math.max(0, Math.min(100, Number(st.nature_mix ?? 35)));
+      const k = st.nature_layer === "rain_thunder" ? "thunder" : String(st.nature_layer || "").trim();
+      if (validNatureKeys.includes(k)) activeLayers = [k];
+    }
+    st.nature_layers = activeLayers;
+    st.nature_layer = activeLayers.length > 0 ? activeLayers[0] : "none";
+    if (activeLayers.length === 1 && Number.isFinite(Number(st.nature_mix))) {
+      const activeKey = activeLayers[0];
+      if (!rawLevels || rawLevels[activeKey] === undefined) {
+        levels[activeKey] = Math.max(0, Math.min(100, Number(st.nature_mix)));
+      }
     }
     st.nature_levels = levels;
+    st.nature_mix =
+      activeLayers.length > 0
+        ? Math.max(0, Math.min(100, Number(levels[activeLayers[0]] ?? st.nature_mix ?? 35)))
+        : 0;
+
+    const activeSet = new Set(activeLayers);
     const effLevels = {};
-    for (const k of ["ocean", "rain", "thunder", "wind"]) {
-      effLevels[k] = levels[k] > 0 ? Number(Math.max(0, Math.min(100, levels[k] + natureNudgeApplied)).toFixed(1)) : 0;
+    for (const k of validNatureKeys) {
+      effLevels[k] =
+        activeSet.has(k) && levels[k] > 0
+          ? Number(Math.max(0, Math.min(100, levels[k] + natureNudgeApplied)).toFixed(1))
+          : 0;
     }
 
     const effWarmth = Math.max(0, Math.min(100, Number(st.warmth ?? 65) + warmthNudgeApplied));
-    const effNatureMix = Math.max(0, Math.min(100, Number(st.nature_mix ?? 35) + natureNudgeApplied));
+    const effNatureMix =
+      activeLayers.length > 0
+        ? Math.max(0, Math.min(100, Number(st.nature_mix ?? 35) + natureNudgeApplied))
+        : 0;
     const effAlpha = Number((0.6 + (effWarmth / 100) * 1.25).toFixed(4));
     const baseSeed = Number(st.daily_seed || 20261214);
     st.noise_alpha = effAlpha;
@@ -2065,7 +2106,8 @@ class FakePythonIntegrationBackend {
       warmth: Number(effWarmth.toFixed(1)),
       fan_mix: st.fan_mix,
       noise_alpha: effAlpha,
-      nature_layer: st.nature_layer === "rain_thunder" ? "thunder" : (st.nature_layer || "ocean"),
+      nature_layer: st.nature_layer,
+      nature_layers: [...activeLayers],
       nature_mix: Number(effNatureMix.toFixed(1)),
       nature_levels: effLevels,
       sleep_frequency: st.sleep_frequency || "off",
@@ -2075,12 +2117,144 @@ class FakePythonIntegrationBackend {
       carrier_hz: Number((124.0 + carrierHzNudgeApplied).toFixed(2)),
       thunder_rate_per_min: Number((1.1 + (effLevels.thunder / 100) * 2.2).toFixed(2)),
     };
+    this._syncAetherPresetStatus(st);
     this._syncOfflineExportStatus(st);
     return {
       seed: baseSeed,
       telemetry_inputs: deepClone(summary),
       effective_params: deepClone(st.effective_params),
     };
+  }
+
+  _extractAetherPresetSnapshot(st) {
+    const validNatureKeys = ["ocean", "rain", "thunder", "wind"];
+    const baseType = String(st?.base_type || "colored_noise");
+    const warmth = Math.max(0, Math.min(100, Number(st?.warmth ?? 65)));
+    const fanMix = Math.max(0, Math.min(100, Number(st?.fan_mix ?? 50)));
+    const rawLayers = Array.isArray(st?.nature_layers)
+      ? st.nature_layers
+      : st?.nature_layer && st.nature_layer !== "none"
+        ? [st.nature_layer]
+        : [];
+    const natureLayers = [];
+    for (const rawK of rawLayers) {
+      const k = rawK === "rain_thunder" ? "thunder" : String(rawK || "").trim();
+      if (validNatureKeys.includes(k) && !natureLayers.includes(k)) natureLayers.push(k);
+    }
+    const natureLevels = { ocean: 35, rain: 50, thunder: 35, wind: 35 };
+    if (st?.nature_levels && typeof st.nature_levels === "object") {
+      for (const k of validNatureKeys) {
+        if (st.nature_levels[k] !== undefined && Number.isFinite(Number(st.nature_levels[k]))) {
+          natureLevels[k] = Math.max(0, Math.min(100, Number(st.nature_levels[k])));
+        }
+      }
+    }
+    const natureLayer = natureLayers.length > 0 ? natureLayers[0] : "none";
+    const natureMix = natureLayers.length > 0 ? natureLevels[natureLayers[0]] : 0;
+    const sleepFrequency = String(st?.sleep_frequency || "off");
+    const frequencyLevel = Math.max(0, Math.min(25, Number(st?.frequency_level ?? 15)));
+    const telemetryDrift = Math.max(0, Math.min(100, Number(st?.telemetry_drift ?? 40)));
+    return {
+      base_type: baseType,
+      warmth,
+      fan_mix: fanMix,
+      nature_layer: natureLayer,
+      nature_layers: natureLayers,
+      nature_levels: natureLevels,
+      nature_mix: natureMix,
+      sleep_frequency: sleepFrequency,
+      frequency_level: frequencyLevel,
+      telemetry_drift: telemetryDrift,
+    };
+  }
+
+  _ensureAetherPresets(st) {
+    if (!st || typeof st !== "object") return [];
+    const defaultPreset = {
+      id: "default",
+      name: "Default",
+      builtin: true,
+      updated_at: 0,
+      settings: {
+        base_type: "colored_noise",
+        warmth: 65,
+        fan_mix: 50,
+        nature_layer: "ocean",
+        nature_layers: ["ocean"],
+        nature_levels: { ocean: 35, rain: 50, thunder: 35, wind: 35 },
+        nature_mix: 35,
+        sleep_frequency: "off",
+        frequency_level: 15,
+        telemetry_drift: 40,
+      },
+    };
+    const existing = Array.isArray(st.presets) ? st.presets : [];
+    const custom = [];
+    const seenIds = new Set(["default"]);
+    for (const item of existing) {
+      if (!item || typeof item !== "object") continue;
+      const pid = String(item.id || "").trim();
+      if (!pid || pid.toLowerCase() === "default" || seenIds.has(pid)) continue;
+      seenIds.add(pid);
+      custom.push({
+        id: pid,
+        name: String(item.name || "Custom Preset").trim() || "Custom Preset",
+        builtin: false,
+        updated_at: Number(item.updated_at || Date.now()),
+        settings: this._extractAetherPresetSnapshot(item.settings || defaultPreset.settings),
+      });
+    }
+    st.presets = [defaultPreset, ...custom];
+    return st.presets;
+  }
+
+  _presetSnapshotsEqual(a, b) {
+    const sa = this._extractAetherPresetSnapshot(a);
+    const sb = this._extractAetherPresetSnapshot(b);
+    if (
+      sa.base_type !== sb.base_type ||
+      Math.round(sa.warmth) !== Math.round(sb.warmth) ||
+      Math.round(sa.fan_mix) !== Math.round(sb.fan_mix) ||
+      sa.sleep_frequency !== sb.sleep_frequency ||
+      Math.round(sa.frequency_level * 10) !== Math.round(sb.frequency_level * 10) ||
+      Math.round(sa.telemetry_drift) !== Math.round(sb.telemetry_drift)
+    ) {
+      return false;
+    }
+    if (sa.nature_layers.length !== sb.nature_layers.length) return false;
+    for (let i = 0; i < sa.nature_layers.length; i++) {
+      const k = sa.nature_layers[i];
+      if (k !== sb.nature_layers[i]) return false;
+      if (Math.round(sa.nature_levels[k]) !== Math.round(sb.nature_levels[k])) return false;
+    }
+    return true;
+  }
+
+  _syncAetherPresetStatus(st) {
+    if (!st || typeof st !== "object") return;
+    const presets = this._ensureAetherPresets(st);
+    const activeId = String(st.active_preset_id || "default").trim();
+    const active = presets.find((p) => p.id === activeId) || presets[0];
+    st.active_preset_id = active.id;
+    st.active_preset_name = active.name;
+    st.active_preset_modified = !this._presetSnapshotsEqual(st, active.settings);
+  }
+
+  _applyAetherPresetToStation(st, preset) {
+    const snap = this._extractAetherPresetSnapshot(preset?.settings || {});
+    st.base_type = snap.base_type;
+    st.warmth = snap.warmth;
+    st.fan_mix = snap.fan_mix;
+    st.nature_layer = snap.nature_layer;
+    st.nature_layers = [...snap.nature_layers];
+    st.nature_levels = { ...snap.nature_levels };
+    st.nature_mix = snap.nature_mix;
+    st.sleep_frequency = snap.sleep_frequency;
+    st.frequency_level = snap.frequency_level;
+    st.telemetry_drift = snap.telemetry_drift;
+    st.active_preset_id = preset.id;
+    st.active_preset_name = preset.name;
+    st.active_preset_modified = false;
   }
 
   _computeOfflineExportSignature(st) {
@@ -2339,6 +2513,7 @@ class FakePythonIntegrationBackend {
 
     const act = String(action || "").trim();
     const lowerAct = act.toLowerCase();
+    const isAdmin = Boolean(user?.is_admin);
     this._checkMutationPermission(user, lowerAct, payload);
 
     let extraMeta = {};
@@ -2361,7 +2536,11 @@ class FakePythonIntegrationBackend {
         base_config: deepClone(payload.base_config || {}),
       };
     } else if (lowerAct === "update_mixer" && this.state.station) {
+      if (this.state.global_settings?.admin_control_only && !isAdmin) {
+        throw new Error("Station controls are locked to Home Assistant Administrators.");
+      }
       const st = this.state.station;
+      const validNatureKeys = ["ocean", "rain", "thunder", "wind"];
       const allowed = [
         "base_type",
         "warmth",
@@ -2385,31 +2564,168 @@ class FakePythonIntegrationBackend {
           }
         }
       }
+      const prevLevels = {
+        ocean: 35,
+        rain: 50,
+        thunder: 35,
+        wind: 35,
+        ...(st.nature_levels && typeof st.nature_levels === "object" ? st.nature_levels : {}),
+      };
       if (payload.nature_levels && typeof payload.nature_levels === "object") {
-        const nextLevels = { ocean: 0, rain: 0, thunder: 0, wind: 0 };
-        for (const k of ["ocean", "rain", "thunder", "wind"]) {
-          nextLevels[k] = Math.max(0, Math.min(100, Number(payload.nature_levels[k] ?? 0)));
+        for (const k of validNatureKeys) {
+          if (payload.nature_levels[k] !== undefined && Number.isFinite(Number(payload.nature_levels[k]))) {
+            prevLevels[k] = Math.max(0, Math.min(100, Number(payload.nature_levels[k])));
+          }
         }
-        st.nature_levels = nextLevels;
-        const activeKeys = ["ocean", "rain", "thunder", "wind"].filter((k) => nextLevels[k] > 0);
-        if (activeKeys.length === 0) {
+        st.nature_levels = prevLevels;
+      }
+      if (Array.isArray(payload.nature_layers)) {
+        const nextLayers = [];
+        for (const rawK of payload.nature_layers) {
+          const k = rawK === "rain_thunder" ? "thunder" : String(rawK || "").trim();
+          if (validNatureKeys.includes(k) && !nextLayers.includes(k)) {
+            nextLayers.push(k);
+          }
+        }
+        st.nature_layers = nextLayers;
+        st.nature_levels = prevLevels;
+        if (nextLayers.length === 0) {
           st.nature_layer = "none";
           st.nature_mix = 0;
         } else {
-          const topKey = activeKeys.reduce((a, b) => (nextLevels[b] > nextLevels[a] ? b : a), activeKeys[0]);
-          st.nature_layer = topKey;
-          st.nature_mix = nextLevels[topKey];
+          st.nature_layer = nextLayers[0];
+          if (payload.nature_mix !== undefined && nextLayers.length === 1 && !payload.nature_levels) {
+            prevLevels[nextLayers[0]] = Math.max(0, Math.min(100, Number(payload.nature_mix)));
+          }
+          st.nature_mix = prevLevels[nextLayers[0]];
         }
-      } else if (payload.nature_layer !== undefined || payload.nature_mix !== undefined) {
-        const layer = st.nature_layer === "rain_thunder" ? "thunder" : String(st.nature_layer || "none");
-        st.nature_layer = layer;
-        const nextLevels = { ocean: 0, rain: 0, thunder: 0, wind: 0 };
-        if (layer !== "none" && layer in nextLevels) {
-          nextLevels[layer] = Math.max(0, Math.min(100, Number(st.nature_mix ?? 35)));
+      } else if (payload.nature_layer !== undefined) {
+        const layer = payload.nature_layer === "rain_thunder" ? "thunder" : String(payload.nature_layer || "none");
+        st.nature_layer = validNatureKeys.includes(layer) ? layer : "none";
+        st.nature_layers = st.nature_layer === "none" ? [] : [st.nature_layer];
+        if (st.nature_layer !== "none") {
+          if (payload.nature_mix !== undefined) {
+            prevLevels[st.nature_layer] = Math.max(0, Math.min(100, Number(payload.nature_mix)));
+          }
+          st.nature_mix = prevLevels[st.nature_layer];
+        } else {
+          st.nature_mix = 0;
         }
-        st.nature_levels = nextLevels;
+        st.nature_levels = prevLevels;
+      } else if (payload.nature_mix !== undefined) {
+        const curLayers = Array.isArray(st.nature_layers) ? st.nature_layers : [];
+        if (curLayers.length > 0) {
+          prevLevels[curLayers[0]] = Math.max(0, Math.min(100, Number(payload.nature_mix)));
+          st.nature_levels = prevLevels;
+        }
       }
       this._recomputeAetherStation();
+    } else if (lowerAct === "select_preset" && this.state.station) {
+      if (this.state.global_settings?.admin_control_only && !isAdmin) {
+        throw new Error("Station controls are locked to Home Assistant Administrators.");
+      }
+      const st = this.state.station;
+      const presets = this._ensureAetherPresets(st);
+      const needle = String(payload.preset_id || payload.preset || "").trim().toLowerCase();
+      if (!needle) throw new Error("preset_id or preset name is required.");
+      const matched = presets.find(
+        (p) => p.id.toLowerCase() === needle || p.name.toLowerCase() === needle
+      );
+      if (!matched) throw new Error(`Preset '${payload.preset_id || payload.preset}' was not found.`);
+      this._applyAetherPresetToStation(st, matched);
+      this._recomputeAetherStation();
+      extraMeta = { preset: deepClone(matched) };
+    } else if (lowerAct === "save_preset" && this.state.station) {
+      if (this.state.global_settings?.admin_control_only && !isAdmin) {
+        throw new Error("Station controls are locked to Home Assistant Administrators.");
+      }
+      const st = this.state.station;
+      const presets = this._ensureAetherPresets(st);
+      const targetId = String(payload.preset_id || "").trim();
+      const snapshot = this._extractAetherPresetSnapshot(payload.settings || st);
+      let saved = null;
+      if (targetId) {
+        if (targetId.toLowerCase() === "default") {
+          throw new Error("The Default preset is read-only and cannot be overwritten.");
+        }
+        const existing = presets.find((p) => p.id === targetId);
+        if (!existing) throw new Error(`Preset '${targetId}' was not found.`);
+        existing.settings = snapshot;
+        existing.updated_at = Date.now();
+        if (payload.name && String(payload.name).trim()) {
+          const cleanName = String(payload.name).trim();
+          if (cleanName.toLowerCase() === "default") {
+            throw new Error("'Default' is reserved for the built-in preset.");
+          }
+          existing.name = cleanName;
+        }
+        saved = existing;
+      } else {
+        const cleanName = String(payload.name || "").trim();
+        if (!cleanName) throw new Error("Preset name is required.");
+        if (cleanName.toLowerCase() === "default") {
+          throw new Error("'Default' is reserved for the built-in preset.");
+        }
+        if (presets.some((p) => p.name.toLowerCase() === cleanName.toLowerCase())) {
+          throw new Error(`A preset named '${cleanName}' already exists.`);
+        }
+        const newId = `preset_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+        saved = {
+          id: newId,
+          name: cleanName,
+          builtin: false,
+          updated_at: Date.now(),
+          settings: snapshot,
+        };
+        st.presets.push(saved);
+      }
+      this._applyAetherPresetToStation(st, saved);
+      this._recomputeAetherStation();
+      extraMeta = { preset: deepClone(saved) };
+    } else if (lowerAct === "rename_preset" && this.state.station) {
+      if (this.state.global_settings?.admin_control_only && !isAdmin) {
+        throw new Error("Station controls are locked to Home Assistant Administrators.");
+      }
+      const st = this.state.station;
+      const presets = this._ensureAetherPresets(st);
+      const targetId = String(payload.preset_id || "").trim();
+      if (!targetId || targetId.toLowerCase() === "default") {
+        throw new Error("The Default preset cannot be renamed.");
+      }
+      const cleanName = String(payload.name || "").trim();
+      if (!cleanName) throw new Error("Preset name is required.");
+      if (cleanName.toLowerCase() === "default") {
+        throw new Error("'Default' is reserved for the built-in preset.");
+      }
+      const target = presets.find((p) => p.id === targetId);
+      if (!target) throw new Error(`Preset '${targetId}' was not found.`);
+      if (presets.some((p) => p.id !== targetId && p.name.toLowerCase() === cleanName.toLowerCase())) {
+        throw new Error(`A preset named '${cleanName}' already exists.`);
+      }
+      target.name = cleanName;
+      target.updated_at = Date.now();
+      this._recomputeAetherStation();
+      extraMeta = { preset: deepClone(target) };
+    } else if (lowerAct === "delete_preset" && this.state.station) {
+      if (this.state.global_settings?.admin_control_only && !isAdmin) {
+        throw new Error("Station controls are locked to Home Assistant Administrators.");
+      }
+      const st = this.state.station;
+      const presets = this._ensureAetherPresets(st);
+      const targetId = String(payload.preset_id || "").trim();
+      if (!targetId || targetId.toLowerCase() === "default") {
+        throw new Error("The Default preset cannot be deleted.");
+      }
+      const beforeLen = presets.length;
+      st.presets = presets.filter((p) => p.id !== targetId);
+      if (st.presets.length === beforeLen) {
+        throw new Error(`Preset '${targetId}' was not found.`);
+      }
+      if (st.active_preset_id === targetId) {
+        this._applyAetherPresetToStation(st, st.presets[0]);
+      }
+      this._recomputeAetherStation();
+      extraMeta = { deleted_preset_id: targetId };
     } else if (lowerAct === "reroll_seed" && this.state.station) {
       const st = this.state.station;
       st.reroll_offset = Number(st.reroll_offset || 0) + 1;
@@ -2445,6 +2761,16 @@ class FakePythonIntegrationBackend {
       if (targets.length === 0) {
         throw new Error("At least one media_player target is required.");
       }
+      if (!isRandom && payload.preset) {
+        const presets = this._ensureAetherPresets(st);
+        const needle = String(payload.preset).trim().toLowerCase();
+        const matched = presets.find(
+          (p) => p.id.toLowerCase() === needle || p.name.toLowerCase() === needle
+        );
+        if (matched) {
+          this._applyAetherPresetToStation(st, matched);
+        }
+      }
       if (isRandom) {
         if (!this._savedRandomMixer) {
           this._savedRandomMixer = {
@@ -2452,8 +2778,9 @@ class FakePythonIntegrationBackend {
             warmth: st.warmth,
             fan_mix: st.fan_mix,
             nature_layer: st.nature_layer,
+            nature_layers: deepClone(st.nature_layers || ["ocean"]),
             nature_mix: st.nature_mix,
-            nature_levels: deepClone(st.nature_levels || { ocean: 35, rain: 0, thunder: 0, wind: 0 }),
+            nature_levels: deepClone(st.nature_levels || { ocean: 35, rain: 50, thunder: 35, wind: 35 }),
             sleep_frequency: st.sleep_frequency,
             frequency_level: st.frequency_level,
             telemetry_drift: st.telemetry_drift,
@@ -2466,8 +2793,9 @@ class FakePythonIntegrationBackend {
         st.warmth = Math.round(25 + Math.random() * 65);
         st.fan_mix = Math.round(25 + Math.random() * 50);
         st.nature_layer = natures[Math.floor(Math.random() * natures.length)];
+        st.nature_layers = st.nature_layer === "none" ? [] : [st.nature_layer];
         st.nature_mix = st.nature_layer === "none" ? 0 : Math.round(20 + Math.random() * 55);
-        st.nature_levels = { ocean: 0, rain: 0, thunder: 0, wind: 0 };
+        st.nature_levels = { ocean: 35, rain: 50, thunder: 35, wind: 35 };
         if (st.nature_layer !== "none") st.nature_levels[st.nature_layer] = st.nature_mix;
         st.sleep_frequency = freqs[Math.floor(Math.random() * freqs.length)];
         st.frequency_level = st.sleep_frequency === "off" ? 0 : Math.round((8 + Math.random() * 14) * 2) / 2;

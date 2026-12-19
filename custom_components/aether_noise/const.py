@@ -6,13 +6,17 @@ from enum import StrEnum
 from typing import Final
 
 DOMAIN: Final = "aether_noise"
-VERSION: Final = "1.0.5"
+VERSION: Final = "1.0.6"
 CARD_SLUG: Final = "aether-noise"
 STATION_TITLE: Final = "Aether Noise"
 
 STORAGE_VERSION: Final = 1
 STORAGE_KEY: Final = "aether_noise"
 MAX_CARD_SETTINGS_ENTRIES: Final = 128
+MAX_PRESETS: Final = 64
+MAX_PRESET_NAME_LENGTH: Final = 48
+DEFAULT_PRESET_ID: Final = "default"
+DEFAULT_PRESET_NAME: Final = "Default"
 
 STATIC_URL_BASE: Final = "/aether_noise_static"
 FRONTEND_SCRIPT_URL: Final = f"{STATIC_URL_BASE}/{CARD_SLUG}.js?v={VERSION}"
@@ -202,12 +206,26 @@ SERVICE_PREVIEW_SOUNDSCAPE: Final = "preview_soundscape"
 SERVICE_GENERATE_EXPORT: Final = "generate_export"
 SERVICE_DELETE_EXPORT: Final = "delete_export"
 
+ATTR_PRESET: Final = "preset"
 ATTR_DURATION_MINUTES: Final = "duration_minutes"
 ATTR_FADE_IN_SECONDS: Final = "fade_in_seconds"
 ATTR_FADE_OUT_SECONDS: Final = "fade_out_seconds"
 ATTR_WATCHDOG_MODE: Final = "watchdog_mode"
 ATTR_TELEMETRY_DRIFT: Final = "telemetry_drift"
 ATTR_BITRATE_KBPS: Final = "bitrate_kbps"
+
+PRESET_MIXER_KEYS: Final[tuple[str, ...]] = (
+    CONF_BASE_TYPE,
+    CONF_WARMTH,
+    CONF_FAN_MIX,
+    CONF_NATURE_LAYER,
+    CONF_NATURE_LAYERS,
+    CONF_NATURE_LEVELS,
+    CONF_NATURE_MIX,
+    CONF_SLEEP_FREQUENCY,
+    CONF_FREQUENCY_LEVEL,
+    CONF_TELEMETRY_DRIFT,
+)
 
 # Suggested Defaults
 DEFAULT_BASE_TYPE: Final = "colored_noise"
@@ -230,6 +248,27 @@ DEFAULT_STOP_FADE_SECONDS: Final = 5.0
 DEFAULT_WATCHDOG_MODE: Final = "strict"
 DEFAULT_WATCHDOG_MAX_RETRIES: Final = 4
 DEFAULT_MAX_SUBSCRIBERS: Final = 6
+
+DEFAULT_PRESET_SETTINGS: Final[dict[str, object]] = {
+    "base_type": DEFAULT_BASE_TYPE,
+    "warmth": DEFAULT_WARMTH,
+    "fan_mix": DEFAULT_FAN_MIX,
+    "nature_layer": DEFAULT_NATURE_LAYER,
+    "nature_layers": [DEFAULT_NATURE_LAYER],
+    "nature_levels": dict(DEFAULT_NATURE_LEVELS),
+    "nature_mix": DEFAULT_NATURE_MIX,
+    "sleep_frequency": DEFAULT_SLEEP_FREQUENCY,
+    "frequency_level": DEFAULT_FREQUENCY_LEVEL,
+    "telemetry_drift": DEFAULT_TELEMETRY_DRIFT,
+}
+
+DEFAULT_PRESET_ENTRY: Final[dict[str, object]] = {
+    "id": DEFAULT_PRESET_ID,
+    "name": DEFAULT_PRESET_NAME,
+    "builtin": True,
+    "updated_at": 0,
+    "settings": dict(DEFAULT_PRESET_SETTINGS),
+}
 
 DEFAULT_STATION_SETTINGS: Final[dict[str, object]] = {
     "base_type": DEFAULT_BASE_TYPE,
@@ -288,6 +327,10 @@ DEFAULT_STATE: Final[dict[str, object]] = {
         "status": "dormant",
         "is_broadcasting": False,
         "random_override_active": False,
+        "presets": [dict(DEFAULT_PRESET_ENTRY)],
+        "active_preset_id": DEFAULT_PRESET_ID,
+        "active_preset_name": DEFAULT_PRESET_NAME,
+        "active_preset_modified": False,
         "base_type": DEFAULT_BASE_TYPE,
         "warmth": DEFAULT_WARMTH,
         "fan_mix": DEFAULT_FAN_MIX,
@@ -323,7 +366,7 @@ DEFAULT_STATE: Final[dict[str, object]] = {
 # Literal UI Service Schemas for `async_set_service_schema` (auto-extracted into services.yaml on `/ha publish`)
 START_UI_DESCRIPTION: Final[dict[str, object]] = {
     "name": "Start sleep soundscape",
-    "description": "Wake the shared Aether Noise DSP station (if dormant) and start local LAN LIVE WAV streaming with smooth PCM fade-in.",
+    "description": "Apply a saved Aether Noise preset and start local LAN LIVE WAV streaming on the target speaker(s).",
     "target": {
         "entity": [
             {
@@ -332,12 +375,25 @@ START_UI_DESCRIPTION: Final[dict[str, object]] = {
         ]
     },
     "fields": {
+        "preset": {
+            "name": "Preset",
+            "description": "Saved soundscape preset to play (defaults to Default when omitted).",
+            "required": False,
+            "default": "Default",
+            "example": "Default",
+            "selector": {
+                "select": {
+                    "options": ["Default"],
+                    "custom_value": True,
+                }
+            },
+        },
         "duration_minutes": {
             "name": "Sleep timer duration",
-            "description": "Minutes until automatic fade-out begins (0 for all-night playback until stopped, or 15 to 720 minutes).",
+            "description": "Minutes until automatic fade-out begins (0 for forever until stopped, or 15 to 720 minutes).",
             "required": False,
             "default": 0,
-            "example": 60,
+            "example": 0,
             "selector": {
                 "number": {
                     "min": 0,
@@ -348,34 +404,40 @@ START_UI_DESCRIPTION: Final[dict[str, object]] = {
                 }
             },
         },
-        "fade_in_seconds": {
-            "name": "Fade-in duration",
-            "description": "Cosine S-curve PCM fade-in duration in seconds (2 to 15).",
-            "required": False,
-            "example": 5,
-            "selector": {
-                "number": {
-                    "min": 2,
-                    "max": 15,
-                    "step": 1,
-                    "unit_of_measurement": "s",
-                    "mode": "slider",
-                }
-            },
-        },
-        "watchdog_mode": {
-            "name": "Watchdog mode",
-            "description": "Strict (voice-stop friendly) or Aggressive (always recover until stopped from Home Assistant).",
-            "required": False,
-            "example": "strict",
-            "selector": {
-                "select": {
-                    "options": ["strict", "aggressive"],
-                }
-            },
-        },
     },
 }
+
+
+def build_start_ui_description(preset_names: list[str] | None = None) -> dict[str, object]:
+    """Return a fresh `START_UI_DESCRIPTION` populated with all currently saved preset names."""
+    options: list[str] = []
+    for raw in preset_names or [DEFAULT_PRESET_NAME]:
+        clean = str(raw or "").strip()
+        if clean and clean not in options:
+            options.append(clean)
+    if DEFAULT_PRESET_NAME not in options:
+        options.insert(0, DEFAULT_PRESET_NAME)
+    return {
+        "name": START_UI_DESCRIPTION["name"],
+        "description": START_UI_DESCRIPTION["description"],
+        "target": START_UI_DESCRIPTION["target"],
+        "fields": {
+            "preset": {
+                "name": "Preset",
+                "description": "Saved soundscape preset to play (defaults to Default when omitted).",
+                "required": False,
+                "default": DEFAULT_PRESET_NAME,
+                "example": DEFAULT_PRESET_NAME,
+                "selector": {
+                    "select": {
+                        "options": options,
+                        "custom_value": True,
+                    }
+                },
+            },
+            "duration_minutes": START_UI_DESCRIPTION["fields"]["duration_minutes"],  # type: ignore[index]
+        },
+    }
 
 RANDOM_UI_DESCRIPTION: Final[dict[str, object]] = {
     "name": "Start one-time random soundscape",

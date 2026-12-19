@@ -4,6 +4,15 @@ All notable changes to **Aether Noise** (`aether-noise` / `custom_components/aet
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.6] - 2026-12-19
+
+### Added
+- **Savable 4-Section Soundscape Presets (`storage.py`, `select.py`, `sensor.py`, `__init__.py`, `const.py`, `aether-noise.js`):** Added a built-in, read-only, undeletable **Default** preset pinned at index `0` plus up to `63` user-saved custom presets persisted in `.storage/aether_noise`, live `active_preset_modified` (`· Edited`) dirty tracking, the card **Preset Toolbar** (`Select`, `Overwrite`, `Save as New`, `Rename`, `Delete`), the `select.aether_noise_preset` entity, and WebSocket actions (`select_preset`, `save_preset`, `rename_preset`, `delete_preset`).
+
+### Changed
+- **Streamlined `aether_noise.start` Action (`__init__.py`, `storage.py`, `strings.json`, `translations/en.json`):** Updated `aether_noise.start` to accept target `media_player` entity/device/area, a dynamically synced `preset` selector (defaulting to `"Default"`), and optional `duration_minutes` (`0` = forever / until stopped).
+- **Home Assistant Modal & Dialog UI Standard (`MODAL-*`) (`aether-noise.js`):** Upgraded the slider/watchdog info modal, clickable `%` manual-entry modal, and Save/Rename Preset form modal to Shadow-DOM Top-Layer `<dialog class="ha-modal">` with `.showModal()`, full-screen mobile Companion App sheets below `600px`, single-anchor top headers (`[mdi:close | Title]` and `[mdi:close | Title | mdi:check]`), zero sticky footers, and native HA theme tokens.
+
 ## [1.0.5] - 2026-12-19
 
 ### Added

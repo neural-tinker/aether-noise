@@ -1,17 +1,28 @@
 start:
   name: "Start sleep soundscape"
-  description: "Wake the shared Aether Noise DSP station (if dormant) and start local LAN LIVE WAV streaming with smooth PCM fade-in."
+  description: "Apply a saved Aether Noise preset and start local LAN LIVE WAV streaming on the target speaker(s)."
   target:
     entity:
       - domain:
           - "media_player"
   fields:
+    preset:
+      name: "Preset"
+      description: "Saved soundscape preset to play (defaults to Default when omitted)."
+      required: false
+      default: "Default"
+      example: "Default"
+      selector:
+        select:
+          options:
+            - "Default"
+          custom_value: true
     duration_minutes:
       name: "Sleep timer duration"
-      description: "Minutes until automatic fade-out begins (0 for all-night playback until stopped, or 15 to 720 minutes)."
+      description: "Minutes until automatic fade-out begins (0 for forever until stopped, or 15 to 720 minutes)."
       required: false
       default: 0
-      example: 60
+      example: 0
       selector:
         number:
           min: 0
@@ -19,28 +30,6 @@ start:
           step: 5
           unit_of_measurement: "min"
           mode: "box"
-    fade_in_seconds:
-      name: "Fade-in duration"
-      description: "Cosine S-curve PCM fade-in duration in seconds (2 to 15)."
-      required: false
-      example: 5
-      selector:
-        number:
-          min: 2
-          max: 15
-          step: 1
-          unit_of_measurement: "s"
-          mode: "slider"
-    watchdog_mode:
-      name: "Watchdog mode"
-      description: "Strict (voice-stop friendly) or Aggressive (always recover until stopped from Home Assistant)."
-      required: false
-      example: "strict"
-      selector:
-        select:
-          options:
-            - "strict"
-            - "aggressive"
 random:
   name: "Start one-time random soundscape"
   description: "Randomize all 3-layer soundscape parameters for this streaming session without overwriting saved defaults, reverting automatically once playback stops."

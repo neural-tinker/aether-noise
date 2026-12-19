@@ -30,9 +30,11 @@ from .const import (
     ATTR_DURATION_MINUTES,
     ATTR_FADE_IN_SECONDS,
     ATTR_FADE_OUT_SECONDS,
+    ATTR_PRESET,
     ATTR_TELEMETRY_DRIFT,
     ATTR_WATCHDOG_MODE,
     CARD_SLUG,
+    DEFAULT_PRESET_NAME,
     DEFAULT_STOP_FADE_SECONDS,
     DELETE_EXPORT_UI_DESCRIPTION,
     DOMAIN,
@@ -82,13 +84,33 @@ _ROUTES_REGISTERED_KEY = f"{DOMAIN}_routes_registered"
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
-_TARGET_FIELDS: dict[Any, Any] = {
+_FALLBACK_TARGET_FIELDS: dict[Any, Any] = {
     vol.Optional(ATTR_ENTITY_ID): cv.comp_entity_ids,
     vol.Optional(ATTR_DEVICE_ID): vol.All(cv.ensure_list, [cv.string]),
     vol.Optional(ATTR_AREA_ID): vol.All(cv.ensure_list, [cv.string]),
+    vol.Optional("floor_id"): vol.All(cv.ensure_list, [cv.string]),
+    vol.Optional("label_id"): vol.All(cv.ensure_list, [cv.string]),
 }
 
+_TARGET_FIELDS: dict[Any, Any] = dict(
+    getattr(cv, "TARGET_SERVICE_FIELDS", None) or _FALLBACK_TARGET_FIELDS
+)
+
 SERVICE_START_SCHEMA = vol.Schema(
+    {
+        **_TARGET_FIELDS,
+        vol.Optional(ATTR_PRESET, default=DEFAULT_PRESET_NAME): vol.All(
+            cv.string,
+            vol.Length(min=1, max=80),
+        ),
+        vol.Optional(ATTR_DURATION_MINUTES, default=0): vol.All(
+            vol.Coerce(int),
+            vol.Any(0, vol.Range(min=15, max=MAX_DURATION_MINUTES)),
+        ),
+    }
+)
+
+SERVICE_RANDOM_SCHEMA = vol.Schema(
     {
         **_TARGET_FIELDS,
         vol.Optional(ATTR_DURATION_MINUTES): vol.All(
@@ -103,8 +125,6 @@ SERVICE_START_SCHEMA = vol.Schema(
     },
     extra=vol.ALLOW_EXTRA,
 )
-
-SERVICE_RANDOM_SCHEMA = SERVICE_START_SCHEMA
 
 SERVICE_STOP_SCHEMA = vol.Schema(
     {
@@ -243,9 +263,8 @@ def _register_services(
         targets = await _async_resolve_target_media_players(hass, call)
         await coordinator.async_start_station(
             targets,
-            duration_minutes=call.data.get(ATTR_DURATION_MINUTES),
-            fade_in_seconds=call.data.get(ATTR_FADE_IN_SECONDS),
-            watchdog_mode=call.data.get(ATTR_WATCHDOG_MODE),
+            preset=call.data.get(ATTR_PRESET, DEFAULT_PRESET_NAME),
+            duration_minutes=call.data.get(ATTR_DURATION_MINUTES, 0),
         )
 
     async def _async_handle_random(call: ServiceCall) -> None:
@@ -260,7 +279,7 @@ def _register_services(
     async def _async_handle_stop(call: ServiceCall) -> None:
         has_explicit_target = any(
             key in call.data
-            for key in (ATTR_ENTITY_ID, ATTR_DEVICE_ID, ATTR_AREA_ID)
+            for key in (ATTR_ENTITY_ID, ATTR_DEVICE_ID, ATTR_AREA_ID, "floor_id", "label_id")
         )
         targets = (
             await _async_resolve_target_media_players(hass, call)
@@ -309,6 +328,7 @@ def _register_services(
         DOMAIN, SERVICE_START, _async_handle_start, schema=SERVICE_START_SCHEMA
     )
     async_set_service_schema(hass, DOMAIN, SERVICE_START, START_UI_DESCRIPTION)
+    coordinator.refresh_start_service_schema()
 
     hass.services.async_register(
         DOMAIN, SERVICE_RANDOM, _async_handle_random, schema=SERVICE_RANDOM_SCHEMA

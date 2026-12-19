@@ -3,10 +3,10 @@
 [![HACS Custom](https://img.shields.io/badge/HACS-Pending%20Approval%20(Custom%20Repo)-f59e0b.svg?style=flat-square)](https://www.hacs.xyz/)
 [![Live Sandbox](https://img.shields.io/badge/Live%20Sandbox-GitHub%20Pages-0ea5e9.svg?style=flat-square)](https://neural-tinker.github.io/aether-noise/)
 [![Zero Helpers](https://img.shields.io/badge/Home%20Assistant-Zero%20Helpers-18BCF2.svg?style=flat-square)](https://www.home-assistant.io/)
-[![Version](https://img.shields.io/badge/version-v1.0.5-10b981.svg?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.0.6-10b981.svg?style=flat-square)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](./LICENSE)
 
-Procedural sleep soundscape station with 4-trace visualizer, dynamic multi-sound mixer, browser preview, offline 1h MP3 export, and multi-room LIVE WAV fan-out.
+Procedural sleep soundscape station with savable presets, 4-trace visualizer, dynamic multi-sound mixer, browser preview, offline 1h MP3 export, and multi-room LIVE WAV fan-out.
 
 ![Aether Noise Preview](https://raw.githubusercontent.com/neural-tinker/aether-noise/main/dist/aether-noise-story.gif)
 
@@ -39,7 +39,7 @@ Procedural sleep soundscape station with 4-trace visualizer, dynamic multi-sound
 
 > [!CAUTION]
 > **Downloading via HACS or copying files into `custom_components/` only places the files on disk—the custom card will NOT appear until you add the integration!**
-> After restarting Home Assistant, go to **Settings → Devices & Services → + Add Integration**, search for **Aether Noise**, and click **Submit** (or click the button below). Adding the integration starts the backend and automatically registers `/aether_noise_static/aether-noise.js?v=1.0.5` in Lovelace Dashboard Resources.
+> After restarting Home Assistant, go to **Settings → Devices & Services → + Add Integration**, search for **Aether Noise**, and click **Submit** (or click the button below). Adding the integration starts the backend and automatically registers `/aether_noise_static/aether-noise.js?v=1.0.6` in Lovelace Dashboard Resources.
 
 [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=aether_noise)
 
@@ -80,7 +80,7 @@ card_height: 680
 | :--- | :--- | :--- | :--- |
 | `card_id` | `string` | Auto-generated | Unique card instance ID used for per-card UI settings (`localStorage` / `frontend/set_user_data`). |
 | `admin_lock` | `boolean` | `true` | Top-of-drawer Admin Lock (visible only to HA Admins); locks Card Settings in the Live Settings Drawer to Administrators and hides the Settings Gear for non-admins. |
-| `admin_control_only` | `boolean` | `false` | Visible only to HA Admins; restricts View-Mode station mixer, offline MP3 generation/deletion, and speaker stream controls to Administrators. |
+| `admin_control_only` | `boolean` | `false` | Visible only to HA Admins; restricts View-Mode station mixer, preset management, offline MP3 generation/deletion, and speaker stream controls to Administrators. |
 | `title` | `string` | `"Aether Noise"` | Header title displayed on the card. |
 | `show_header` | `boolean` | `true` | Show or hide the card title and inline DSP status header bar. |
 | `haptics` | `boolean` | `true` | Enable native Home Assistant Companion App haptic feedback (`window` `haptic` events). |
@@ -98,7 +98,7 @@ card_height: 680
 
 | Service | Description | Fields |
 | :--- | :--- | :--- |
-| `aether_noise.start` | Wake the shared Aether Noise DSP station (if dormant) and start local LAN LIVE WAV streaming with smooth PCM fade-in. | `duration_minutes`, `fade_in_seconds`, `watchdog_mode` |
+| `aether_noise.start` | Apply a saved Aether Noise preset and start local LAN LIVE WAV streaming on the target speaker(s). | `preset`, `duration_minutes` |
 | `aether_noise.random` | Randomize all 3-layer soundscape parameters for this streaming session without overwriting saved defaults, reverting automatically once playback stops. | `duration_minutes`, `fade_in_seconds`, `watchdog_mode` |
 | `aether_noise.stop` | Disarm speaker watchdogs, apply a smooth fade-out, stop playback, and put the shared DSP engine back to sleep when zero subscribers remain. | `fade_out_seconds` |
 | `aether_noise.preview_soundscape` | Compute and return tonight's deterministic daily seed, sampled telemetry inputs, and effective acoustic parameters without waking the audio engine. | `telemetry_drift` |
@@ -108,9 +108,8 @@ card_height: 680
 ```yaml
 action: aether_noise.start
 data:
-  duration_minutes: 60
-  fade_in_seconds: 5
-  watchdog_mode: strict
+  preset: Default
+  duration_minutes: 0
 ```
 
 ---

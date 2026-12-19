@@ -94,11 +94,14 @@ class AetherNoiseStatusSensor(_BaseAetherNoiseSensor):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return active speakers, subscriber count, seed, alpha, nature layer, and telemetry."""
+        """Return active speakers, subscriber count, preset state, seed, alpha, nature layer, and telemetry."""
         payload = self._coordinator.get_station_status_payload()
         return {
             "active_speakers": payload["active_speakers"],
             "subscriber_count": payload["subscriber_count"],
+            "active_preset_id": payload["active_preset_id"],
+            "active_preset": payload["active_preset_name"],
+            "active_preset_modified": payload["active_preset_modified"],
             "seed": payload["daily_seed"],
             "noise_alpha": payload["noise_alpha"],
             "nature_layer": payload["nature_layer"],

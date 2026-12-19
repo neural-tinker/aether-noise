@@ -3,8 +3,8 @@
   "domain": "aether_noise",
   "target_type": "integration",
   "card_title": "Aether Noise",
-  "card_description": "Procedural sleep soundscape station with 4-trace visualizer, dynamic multi-sound mixer, browser preview, offline 1h MP3 export, and multi-room LIVE WAV fan-out.",
-  "version": "1.0.5",
+  "card_description": "Procedural sleep soundscape station with savable presets, 4-trace visualizer, dynamic multi-sound mixer, browser preview, offline 1h MP3 export, and multi-room LIVE WAV fan-out.",
+  "version": "1.0.6",
   "github_owner": "neural-tinker",
   "repo_name": "aether-noise",
   "repo_url": "https://github.com/neural-tinker/aether-noise",
@@ -39,18 +39,36 @@
         "supported_features": 21391
       }
     },
-    "sensor.aether_noise_status": {
-      "state": "42.5",
+    "media_player.guest_room_speaker": {
+      "state": "idle",
       "attributes": {
-        "friendly_name": "Aether Noise Status",
-        "unit_of_measurement": "W"
+        "friendly_name": "Guest Room Speaker",
+        "volume_level": 0.2,
+        "supported_features": 21391
+      }
+    },
+    "select.aether_noise_preset": {
+      "state": "Default",
+      "attributes": {
+        "friendly_name": "Aether Noise Preset",
+        "options": [
+          "Default",
+          "Deep Rain & Thunder",
+          "Warm Box Fan"
+        ]
+      }
+    },
+    "sensor.aether_noise_status": {
+      "state": "dormant",
+      "attributes": {
+        "friendly_name": "Aether Noise Status"
       }
     }
   },
   "services": {
     "start": {
       "name": "Start sleep soundscape",
-      "description": "Wake the shared Aether Noise DSP station (if dormant) and start local LAN LIVE WAV streaming with smooth PCM fade-in.",
+      "description": "Apply a saved Aether Noise preset and start local LAN LIVE WAV streaming on the target speaker(s).",
       "target": {
         "entity": [
           {
@@ -61,12 +79,27 @@
         ]
       },
       "fields": {
+        "preset": {
+          "name": "Preset",
+          "description": "Saved soundscape preset to play (defaults to Default when omitted).",
+          "required": false,
+          "default": "Default",
+          "example": "Default",
+          "selector": {
+            "select": {
+              "options": [
+                "Default"
+              ],
+              "custom_value": true
+            }
+          }
+        },
         "duration_minutes": {
           "name": "Sleep timer duration",
-          "description": "Minutes until automatic fade-out begins (0 for all-night playback until stopped, or 15 to 720 minutes).",
+          "description": "Minutes until automatic fade-out begins (0 for forever until stopped, or 15 to 720 minutes).",
           "required": false,
           "default": 0,
-          "example": 60,
+          "example": 0,
           "selector": {
             "number": {
               "min": 0,
@@ -74,35 +107,6 @@
               "step": 5,
               "unit_of_measurement": "min",
               "mode": "box"
-            }
-          }
-        },
-        "fade_in_seconds": {
-          "name": "Fade-in duration",
-          "description": "Cosine S-curve PCM fade-in duration in seconds (2 to 15).",
-          "required": false,
-          "example": 5,
-          "selector": {
-            "number": {
-              "min": 2,
-              "max": 15,
-              "step": 1,
-              "unit_of_measurement": "s",
-              "mode": "slider"
-            }
-          }
-        },
-        "watchdog_mode": {
-          "name": "Watchdog mode",
-          "description": "Strict (voice-stop friendly) or Aggressive (always recover until stopped from Home Assistant).",
-          "required": false,
-          "example": "strict",
-          "selector": {
-            "select": {
-              "options": [
-                "strict",
-                "aggressive"
-              ]
             }
           }
         }
@@ -280,6 +284,85 @@
       "status": "dormant",
       "is_broadcasting": false,
       "random_override_active": false,
+      "active_preset_id": "default",
+      "active_preset_name": "Default",
+      "active_preset_modified": false,
+      "presets": [
+        {
+          "id": "default",
+          "name": "Default",
+          "builtin": true,
+          "updated_at": 0,
+          "settings": {
+            "base_type": "colored_noise",
+            "warmth": 65,
+            "fan_mix": 50,
+            "nature_layer": "ocean",
+            "nature_layers": [
+              "ocean"
+            ],
+            "nature_levels": {
+              "ocean": 35,
+              "rain": 50,
+              "thunder": 35,
+              "wind": 35
+            },
+            "nature_mix": 35,
+            "sleep_frequency": "off",
+            "frequency_level": 15,
+            "telemetry_drift": 40
+          }
+        },
+        {
+          "id": "preset_deep_storm",
+          "name": "Deep Rain & Thunder",
+          "builtin": false,
+          "updated_at": 1766188800000,
+          "settings": {
+            "base_type": "colored_noise",
+            "warmth": 78,
+            "fan_mix": 50,
+            "nature_layer": "rain",
+            "nature_layers": [
+              "rain",
+              "thunder"
+            ],
+            "nature_levels": {
+              "ocean": 35,
+              "rain": 65,
+              "thunder": 45,
+              "wind": 35
+            },
+            "nature_mix": 65,
+            "sleep_frequency": "delta",
+            "frequency_level": 12,
+            "telemetry_drift": 25
+          }
+        },
+        {
+          "id": "preset_warm_fan",
+          "name": "Warm Box Fan",
+          "builtin": false,
+          "updated_at": 1766188800000,
+          "settings": {
+            "base_type": "box_fan",
+            "warmth": 72,
+            "fan_mix": 60,
+            "nature_layer": "none",
+            "nature_layers": [],
+            "nature_levels": {
+              "ocean": 35,
+              "rain": 50,
+              "thunder": 35,
+              "wind": 35
+            },
+            "nature_mix": 0,
+            "sleep_frequency": "warm_drone",
+            "frequency_level": 10,
+            "telemetry_drift": 15
+          }
+        }
+      ],
       "base_type": "colored_noise",
       "warmth": 65,
       "fan_mix": 50,

@@ -1,6 +1,6 @@
 /*!
  * Aether Noise (aether-noise)
- * @version 1.0.5
+ * @version 1.0.6
  * @author neural-tinker
  * @license MIT
  * Copyright (c) 2026 neural-tinker
@@ -10,9 +10,9 @@
 const CARD_TAG = "aether-noise";
 const EDITOR_TAG = `${CARD_TAG}-editor`;
 const CARD_TITLE = "Aether Noise";
-const CARD_VERSION = "1.0.5";
+const CARD_VERSION = "1.0.6";
 const CARD_DESCRIPTION =
-  "Procedural sleep soundscape station with 4-trace visualizer, dynamic multi-sound mixer, browser preview, offline 1h MP3 export, and multi-room LIVE WAV fan-out.";
+  "Procedural sleep soundscape station with savable presets, 4-trace visualizer, dynamic multi-sound mixer, browser preview, offline 1h MP3 export, and multi-room LIVE WAV fan-out.";
 const CARD_PREFIX = "aether_noise";
 const STORAGE_PREFIX = "aether_noise_card";
 const INTEGRATION_DOMAIN = "aether_noise";
@@ -201,10 +201,63 @@ const DEFAULT_OFFLINE_EXPORT_STATE = Object.freeze({
   last_error: null,
 });
 
+const DEFAULT_PRESET_ID = "default";
+const DEFAULT_PRESET_NAME = "Default";
+
+const PRESET_MIXER_KEYS = Object.freeze([
+  "base_type",
+  "warmth",
+  "fan_mix",
+  "nature_layer",
+  "nature_layers",
+  "nature_levels",
+  "nature_mix",
+  "sleep_frequency",
+  "frequency_level",
+  "telemetry_drift",
+]);
+
+const DEFAULT_PRESET_SETTINGS = Object.freeze({
+  base_type: "colored_noise",
+  warmth: 65,
+  fan_mix: 50,
+  nature_layer: "ocean",
+  nature_layers: Object.freeze(["ocean"]),
+  nature_levels: DEFAULT_NATURE_LEVELS,
+  nature_mix: 35,
+  sleep_frequency: "off",
+  frequency_level: 15,
+  telemetry_drift: 40,
+});
+
+const DEFAULT_PRESET_ENTRY = Object.freeze({
+  id: DEFAULT_PRESET_ID,
+  name: DEFAULT_PRESET_NAME,
+  builtin: true,
+  updated_at: 0,
+  settings: DEFAULT_PRESET_SETTINGS,
+});
+
 const DEFAULT_STATION_STATE = Object.freeze({
   status: "dormant",
   is_broadcasting: false,
   random_override_active: false,
+  presets: [
+    {
+      id: DEFAULT_PRESET_ID,
+      name: DEFAULT_PRESET_NAME,
+      builtin: true,
+      updated_at: 0,
+      settings: {
+        ...DEFAULT_PRESET_SETTINGS,
+        nature_layers: ["ocean"],
+        nature_levels: { ...DEFAULT_NATURE_LEVELS },
+      },
+    },
+  ],
+  active_preset_id: DEFAULT_PRESET_ID,
+  active_preset_name: DEFAULT_PRESET_NAME,
+  active_preset_modified: false,
   base_type: "colored_noise",
   warmth: 65,
   fan_mix: 50,
@@ -306,6 +359,130 @@ function getNormalizedNatureLevels(station) {
     }
   }
   return out;
+}
+
+function extractPresetMixerSettings(source) {
+  const st = source && typeof source === "object" ? source : DEFAULT_PRESET_SETTINGS;
+  const validBases = new Set(["none", "colored_noise", "box_fan", "noise_fan_blend"]);
+  const baseType = validBases.has(String(st.base_type || "").toLowerCase())
+    ? String(st.base_type).toLowerCase()
+    : "colored_noise";
+  const warmth = Math.round(clampNum(st.warmth ?? 65, 0, 100) * 100) / 100;
+  const fanMix = Math.round(clampNum(st.fan_mix ?? 50, 0, 100) * 100) / 100;
+  const natureLayers = getActiveNatureLayers(st);
+  const natureLevels = getNormalizedNatureLevels(st);
+  const natureLayer = natureLayers.length > 0 ? natureLayers[0] : "none";
+  const natureMix =
+    natureLayers.length > 0
+      ? Math.round(Math.max(...natureLayers.map((k) => natureLevels[k] ?? 35)) * 100) / 100
+      : Math.round(clampNum(st.nature_mix ?? 35, 0, 100) * 100) / 100;
+  const validFreqs = new Set(["off", "theta", "delta", "warm_drone", "auto_fade_ramp"]);
+  const sleepFreq = validFreqs.has(String(st.sleep_frequency || "").toLowerCase())
+    ? String(st.sleep_frequency).toLowerCase()
+    : "off";
+  const freqLevel = Math.round(clampNum(st.frequency_level ?? 15, 0, 25) * 100) / 100;
+  const telemetryDrift = Math.round(clampNum(st.telemetry_drift ?? 40, 0, 100) * 100) / 100;
+
+  return {
+    base_type: baseType,
+    warmth,
+    fan_mix: fanMix,
+    nature_layer: natureLayer,
+    nature_layers: natureLayers,
+    nature_levels: natureLevels,
+    nature_mix: natureMix,
+    sleep_frequency: sleepFreq,
+    frequency_level: freqLevel,
+    telemetry_drift: telemetryDrift,
+  };
+}
+
+function buildDefaultPresetObject() {
+  return {
+    id: DEFAULT_PRESET_ID,
+    name: DEFAULT_PRESET_NAME,
+    builtin: true,
+    updated_at: 0,
+    settings: extractPresetMixerSettings(DEFAULT_PRESET_SETTINGS),
+  };
+}
+
+function normalizePresetsList(rawList) {
+  const out = [buildDefaultPresetObject()];
+  const seenIds = new Set([DEFAULT_PRESET_ID]);
+  const seenNames = new Set([DEFAULT_PRESET_NAME.toLowerCase()]);
+  if (!Array.isArray(rawList)) return out;
+
+  for (const item of rawList) {
+    if (!item || typeof item !== "object") continue;
+    const rawId = String(item.id || "").trim();
+    const rawName = String(item.name || "").trim().replace(/\s+/g, " ");
+    if (!rawId || !rawName) continue;
+    if (rawId.toLowerCase() === DEFAULT_PRESET_ID || item.builtin === true) continue;
+    const lowerName = rawName.toLowerCase();
+    if (seenIds.has(rawId) || seenNames.has(lowerName)) continue;
+    seenIds.add(rawId);
+    seenNames.add(lowerName);
+    out.push({
+      id: rawId,
+      name: rawName.slice(0, 48),
+      builtin: false,
+      updated_at: Number(item.updated_at) || 0,
+      settings: extractPresetMixerSettings(item.settings),
+    });
+  }
+  return out;
+}
+
+function doesStationMatchPreset(station, presetSettings) {
+  const a = extractPresetMixerSettings(station);
+  const b = extractPresetMixerSettings(presetSettings);
+
+  if (a.base_type !== b.base_type) return false;
+  if (a.base_type !== "none" && Math.abs(a.warmth - b.warmth) > 0.05) return false;
+  if (a.base_type === "noise_fan_blend" && Math.abs(a.fan_mix - b.fan_mix) > 0.05) return false;
+
+  const aLayers = [...a.nature_layers].sort();
+  const bLayers = [...b.nature_layers].sort();
+  if (aLayers.length !== bLayers.length) return false;
+  for (let i = 0; i < aLayers.length; i += 1) {
+    if (aLayers[i] !== bLayers[i]) return false;
+    const k = aLayers[i];
+    if (Math.abs((a.nature_levels[k] ?? 0) - (b.nature_levels[k] ?? 0)) > 0.05) return false;
+  }
+
+  if (a.sleep_frequency !== b.sleep_frequency) return false;
+  if (a.sleep_frequency !== "off" && Math.abs(a.frequency_level - b.frequency_level) > 0.05) {
+    return false;
+  }
+  if (Math.abs(a.telemetry_drift - b.telemetry_drift) > 0.05) return false;
+  return true;
+}
+
+function summarizePresetMixer(source) {
+  const s = extractPresetMixerSettings(source);
+  const baseChoice = BASE_TYPE_CHOICES.find((c) => c.value === s.base_type);
+  const baseLabel =
+    s.base_type === "none"
+      ? "Masking Off"
+      : `${baseChoice ? baseChoice.label : s.base_type} ${Math.round(s.warmth)}%`;
+  const naturePart =
+    s.nature_layers.length === 0
+      ? "Nature Off"
+      : s.nature_layers
+          .map((k) => {
+            const nc = NATURE_LAYER_CHOICES.find((c) => c.value === k);
+            return `${nc ? nc.label : k} ${Math.round(s.nature_levels[k] ?? s.nature_mix)}%`;
+          })
+          .join(" + ");
+  const freqChoice = SLEEP_FREQ_CHOICES.find((c) => c.value === s.sleep_frequency);
+  const freqPart =
+    s.sleep_frequency === "off" || s.frequency_level <= 0
+      ? "Freq Off"
+      : `${freqChoice ? freqChoice.label : s.sleep_frequency} ${s.frequency_level.toFixed(1)}%`;
+  const driftPart =
+    s.telemetry_drift <= 0 ? "Drift Off" : `Drift ${Math.round(s.telemetry_drift)}%`;
+  return `${baseLabel} · ${naturePart} · ${freqPart} · ${driftPart}`;
 }
 
 function describeAlphaCharacter(alpha) {
@@ -1741,6 +1918,10 @@ class AetherNoiseCard extends HTMLElement {
     this._activeInfoTopic = null;
     this._activeInfoAnchor = null;
     this._pctEditSpec = null;
+    this._presetModalMode = null;
+    this._presetModalTargetId = "";
+    this._presetActionPending = false;
+    this._lastPresetOptionsSig = "";
     this._domBuilt = false;
     this._hapticsBound = false;
     this._lastSelectionHaptic = 0;
@@ -2079,6 +2260,19 @@ class AetherNoiseCard extends HTMLElement {
     this._teardownBackendSubscription();
     this._closeInfoPopover();
     this._closePctEditor();
+    this._closePresetModal();
+    for (const dlg of this.shadowRoot?.querySelectorAll("dialog[open]") || []) {
+      try {
+        dlg.close();
+      } catch (_) {}
+    }
+    for (const selEl of this.shadowRoot?.querySelectorAll("select") || []) {
+      if (selEl._blurTimer) {
+        clearTimeout(selEl._blurTimer);
+        selEl._blurTimer = null;
+      }
+      selEl._isInteracting = false;
+    }
     this._pendingHaptics.clear();
     if (this._holdTimer) {
       clearTimeout(this._holdTimer);
@@ -2464,6 +2658,23 @@ class AetherNoiseCard extends HTMLElement {
     }
   }
 
+  _getActivePresetObject(station = this._station) {
+    const st = station || DEFAULT_STATION_STATE;
+    const presets = normalizePresetsList(st.presets);
+    const activeId = String(st.active_preset_id || DEFAULT_PRESET_ID).trim();
+    return presets.find((p) => p.id === activeId) || presets[0];
+  }
+
+  _recomputeStationPresetState(station) {
+    const st = station || this._station;
+    if (!st) return;
+    st.presets = normalizePresetsList(st.presets);
+    const active = st.presets.find((p) => p.id === st.active_preset_id) || st.presets[0];
+    st.active_preset_id = active.id;
+    st.active_preset_name = active.name;
+    st.active_preset_modified = !doesStationMatchPreset(st, active.settings);
+  }
+
   _applyBackendPayload(payload) {
     if (!payload || typeof payload !== "object") return;
     if (payload.global_settings && typeof payload.global_settings === "object") {
@@ -2484,6 +2695,7 @@ class AetherNoiseCard extends HTMLElement {
       nextStation.nature_layer = normalizeNatureKey(nextStation.nature_layer);
       nextStation.nature_layers = getActiveNatureLayers(nextStation);
       nextStation.nature_levels = getNormalizedNatureLevels(nextStation);
+      this._recomputeStationPresetState(nextStation);
       nextStation.offline_export = {
         ...deepClone(DEFAULT_OFFLINE_EXPORT_STATE),
         ...deepClone(
@@ -2599,6 +2811,12 @@ class AetherNoiseCard extends HTMLElement {
       status: isBcast ? "broadcasting" : "dormant",
       is_broadcasting: isBcast,
       random_override_active: isBcast ? Boolean(this._station.random_override_active) : false,
+      active_preset_id: attrs.active_preset_id || this._station.active_preset_id || DEFAULT_PRESET_ID,
+      active_preset_name: attrs.active_preset || this._station.active_preset_name || DEFAULT_PRESET_NAME,
+      active_preset_modified:
+        typeof attrs.active_preset_modified === "boolean"
+          ? attrs.active_preset_modified
+          : Boolean(this._station.active_preset_modified),
       active_speakers: Array.isArray(attrs.active_speakers) ? attrs.active_speakers : [],
       subscribers: isBcast ? this._station.subscribers : [],
       subscriber_count: isBcast ? Number(attrs.subscriber_count) || 0 : 0,
@@ -2633,6 +2851,7 @@ class AetherNoiseCard extends HTMLElement {
     this._station.nature_layer = normalizeNatureKey(this._station.nature_layer);
     this._station.nature_layers = getActiveNatureLayers(this._station);
     this._station.nature_levels = getNormalizedNatureLevels(this._station);
+    this._recomputeStationPresetState(this._station);
 
     if (this._station.base_type && this._station.base_type !== "none") {
       this._lastNonZeroBaseType = this._station.base_type;
@@ -2683,6 +2902,188 @@ class AetherNoiseCard extends HTMLElement {
     } catch (err) {
       this._haptic("failure");
       this._setNotice(err?.message || "Unable to update Aether Noise mixer.", "error");
+    }
+  }
+
+  async _handlePresetSelectChange(presetId) {
+    if (this._isControlLockedForCaller()) {
+      this._haptic("failure");
+      this._setNotice("Station controls are locked to Home Assistant Administrators.", "warning");
+      this._syncControlsFromStation();
+      return;
+    }
+
+    const presets = normalizePresetsList(this._station?.presets);
+    const chosen = presets.find((p) => p.id === presetId);
+    if (!chosen) return;
+
+    if (this._mixerDebounceTimer) {
+      clearTimeout(this._mixerDebounceTimer);
+      this._mixerDebounceTimer = null;
+    }
+    this._pendingMixerPatch = {};
+
+    const nextSettings = extractPresetMixerSettings(chosen.settings);
+    Object.assign(this._station, deepClone(nextSettings), {
+      active_preset_id: chosen.id,
+      active_preset_name: chosen.name,
+      active_preset_modified: false,
+      random_override_active: false,
+    });
+    if (nextSettings.base_type !== "none") {
+      this._lastNonZeroBaseType = nextSettings.base_type;
+    }
+    if (nextSettings.sleep_frequency !== "off") {
+      this._lastNonZeroFreqMode = nextSettings.sleep_frequency;
+    }
+    if (nextSettings.telemetry_drift > 0) {
+      this._lastNonZeroDrift = Math.round(nextSettings.telemetry_drift);
+    }
+    if (nextSettings.nature_layers.length > 0) {
+      this._lastActiveNatureSource = nextSettings.nature_layers[0];
+    }
+
+    this._triggerLayerHighlight(1);
+    this._syncControlsFromStation();
+    if (this._activeInfoTopic) {
+      this._renderInfoPopoverContent(this._activeInfoTopic);
+    }
+
+    if (!this._hass || typeof this._hass.callWS !== "function") {
+      this._setNotice(`Applied preset "${chosen.name}".`, "info", false);
+      return;
+    }
+
+    try {
+      const res = await this._hass.callWS({
+        type: `${INTEGRATION_DOMAIN}/mutate`,
+        action: "select_preset",
+        payload: { preset_id: chosen.id },
+        op_id: `${CARD_PREFIX}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      });
+      if (res?.state) {
+        this._applyBackendPayload(res.state);
+      }
+      if (this._previewPlaying) {
+        this._refreshActiveBrowserPreview();
+      } else {
+        this._setNotice(`Applied preset "${chosen.name}".`, "info", false);
+      }
+    } catch (err) {
+      this._haptic("failure");
+      this._setNotice(err?.message || "Unable to select preset.", "error", false);
+    }
+  }
+
+  async _handleOverwriteCurrentPreset() {
+    if (this._isControlLockedForCaller()) {
+      this._haptic("failure");
+      this._setNotice("Station controls are locked to Home Assistant Administrators.", "warning");
+      return;
+    }
+    const active = this._getActivePresetObject();
+    if (!active || active.builtin || active.id === DEFAULT_PRESET_ID) {
+      this._haptic("warning");
+      this._setNotice("Default preset is read-only — save as a new preset instead.", "warning");
+      return;
+    }
+    if (this._presetActionPending) return;
+
+    if (this._mixerDebounceTimer) {
+      clearTimeout(this._mixerDebounceTimer);
+      this._mixerDebounceTimer = null;
+    }
+    const snapshot = extractPresetMixerSettings(this._station);
+    this._pendingMixerPatch = {};
+    this._presetActionPending = true;
+    this._syncControlsFromStation();
+
+    try {
+      if (this._hass && typeof this._hass.callWS === "function") {
+        const res = await this._hass.callWS({
+          type: `${INTEGRATION_DOMAIN}/mutate`,
+          action: "save_preset",
+          payload: {
+            preset_id: active.id,
+            settings: snapshot,
+          },
+          op_id: `${CARD_PREFIX}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        });
+        if (res?.state) {
+          this._applyBackendPayload(res.state);
+        }
+      } else {
+        const nextPresets = normalizePresetsList(this._station.presets).map((p) =>
+          p.id === active.id ? { ...p, updated_at: Date.now(), settings: snapshot } : p
+        );
+        this._station.presets = nextPresets;
+        this._recomputeStationPresetState(this._station);
+      }
+      this._setNotice(`Saved changes to preset "${active.name}".`, "success", false);
+    } catch (err) {
+      this._haptic("failure");
+      this._setNotice(err?.message || "Unable to save preset.", "error", false);
+    } finally {
+      this._presetActionPending = false;
+      this._syncControlsFromStation();
+    }
+  }
+
+  async _handleDeleteCurrentPreset() {
+    if (this._isControlLockedForCaller()) {
+      this._haptic("failure");
+      this._setNotice("Station controls are locked to Home Assistant Administrators.", "warning");
+      return;
+    }
+    const active = this._getActivePresetObject();
+    if (!active || active.builtin || active.id === DEFAULT_PRESET_ID) {
+      this._haptic("warning");
+      this._setNotice("The Default preset cannot be deleted.", "warning", false);
+      return;
+    }
+    if (this._presetActionPending) return;
+
+    if (this._mixerDebounceTimer) {
+      clearTimeout(this._mixerDebounceTimer);
+      this._mixerDebounceTimer = null;
+    }
+    this._pendingMixerPatch = {};
+    this._presetActionPending = true;
+    const deletedName = active.name;
+    this._syncControlsFromStation();
+
+    try {
+      if (this._hass && typeof this._hass.callWS === "function") {
+        const res = await this._hass.callWS({
+          type: `${INTEGRATION_DOMAIN}/mutate`,
+          action: "delete_preset",
+          payload: { preset_id: active.id },
+          op_id: `${CARD_PREFIX}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        });
+        if (res?.state) {
+          this._applyBackendPayload(res.state);
+        }
+      } else {
+        const def = buildDefaultPresetObject();
+        this._station.presets = normalizePresetsList(this._station.presets).filter(
+          (p) => p.id !== active.id
+        );
+        Object.assign(this._station, deepClone(def.settings), {
+          active_preset_id: DEFAULT_PRESET_ID,
+          active_preset_name: DEFAULT_PRESET_NAME,
+          active_preset_modified: false,
+        });
+      }
+      if (this._previewPlaying) {
+        this._refreshActiveBrowserPreview();
+      }
+      this._setNotice(`Deleted preset "${deletedName}" and reverted to Default.`, "info", false);
+    } catch (err) {
+      this._haptic("failure");
+      this._setNotice(err?.message || "Unable to delete preset.", "error", false);
+    } finally {
+      this._presetActionPending = false;
+      this._syncControlsFromStation();
     }
   }
 
@@ -2842,14 +3243,16 @@ class AetherNoiseCard extends HTMLElement {
         throw new Error("Unable to resolve a safe authenticated download URL.");
       }
 
+      if (!this.shadowRoot) {
+        throw new Error("Card is detached from Shadow DOM.");
+      }
       const filename = String(res?.meta?.filename || exp.filename || "aether-noise-offline.mp3");
       const anchor = document.createElement("a");
       anchor.href = resolvedUrl;
       anchor.download = filename;
       anchor.rel = "noopener";
       anchor.style.display = "none";
-      const mountTarget = this.shadowRoot || document.body;
-      mountTarget.appendChild(anchor);
+      this.shadowRoot.appendChild(anchor);
       anchor.click();
       setTimeout(() => {
         try {
@@ -3075,8 +3478,12 @@ class AetherNoiseCard extends HTMLElement {
         liveEditor?.shadowRoot?.activeElement ||
           (typeof liveEditor?.matches === "function" && liveEditor.matches(":focus-within"))
       );
-    // Avoid resizing fullscreen viewport when mobile soft keyboard opens inside the Settings Drawer
-    if (!drawerFocused || nextFullscreen !== this.dataset.fullscreen) {
+    const modalFocused = Boolean(
+      this.shadowRoot?.querySelector("dialog[open]:focus-within") ||
+        this.shadowRoot?.activeElement?.closest?.("dialog[open]")
+    );
+    // Avoid resizing fullscreen viewport when mobile soft keyboard opens inside the Settings Drawer or an open <dialog>
+    if ((!drawerFocused && !modalFocused) || nextFullscreen !== this.dataset.fullscreen) {
       const viewport = this.shadowRoot?.querySelector('[data-role="viewport"]');
       this._applyFullscreenHeight(viewport);
     }
@@ -3964,141 +4371,242 @@ class AetherNoiseCard extends HTMLElement {
           font-size: 11px;
           color: var(--an-muted);
         }
-        /* Floating Info & Manual % Edit Popovers */
-        .floating-popover {
-          position: absolute;
-          z-index: 9;
-          width: min(330px, calc(100% - 24px));
-          max-height: calc(100% - 24px);
-          overflow-y: auto;
-          padding: 10px 12px;
-          border-radius: 10px;
-          background: var(--an-bg);
-          border: 1px solid var(--an-border);
-          box-shadow: 0 8px 26px rgba(0, 0, 0, 0.24);
-          font-size: 11.5px;
-          line-height: 1.45;
-          color: var(--an-text);
-          box-sizing: border-box;
-        }
-        .popover-header {
+        /* Preset Toolbar (Top of Sleep Mixer) */
+        .preset-toolbar {
           display: flex;
           align-items: center;
-          justify-content: space-between;
-          gap: 8px;
-          font-weight: 600;
-          font-size: 12px;
-          margin-bottom: 6px;
-          color: var(--an-text);
+          gap: 6px;
+          padding-bottom: 6px;
+          margin-bottom: 2px;
+          border-bottom: 1px solid color-mix(in srgb, var(--an-border) 70%, transparent);
+          min-width: 0;
         }
-        .popover-close-btn {
-          appearance: none;
-          border: 1px solid var(--an-border);
-          background: var(--an-surface);
-          color: var(--an-muted);
-          width: 24px;
-          height: 24px;
-          border-radius: 6px;
+        .preset-toolbar-icon {
+          --mdc-icon-size: 17px;
+          color: var(--an-primary);
+          flex-shrink: 0;
+        }
+        select.preset-select {
+          flex: 1 1 130px;
+          min-width: 0;
+          font-weight: 600;
+        }
+        .preset-actions {
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          flex-shrink: 0;
+        }
+        .preset-action-btn {
+          width: 29px;
+          height: 29px;
+          min-height: 29px;
           padding: 0;
-          cursor: pointer;
+          flex-shrink: 0;
+        }
+        .preset-action-btn[data-accent="true"]:not(:disabled) {
+          border-color: color-mix(in srgb, var(--an-primary) 52%, var(--an-border));
+          background: color-mix(in srgb, var(--an-primary) 13%, var(--an-bg));
+          color: var(--an-primary);
+        }
+        .preset-action-btn.danger:not(:disabled):hover {
+          border-color: var(--an-error);
+          color: var(--an-error);
+        }
+        /* Native Top-Layer Home Assistant Modals (MODAL-*) */
+        dialog.ha-modal {
+          box-sizing: border-box;
+          padding: 0;
+          margin: auto;
+          width: min(460px, calc(100vw - 32px));
+          max-width: min(460px, calc(100vw - 32px));
+          max-height: min(85vh, calc(100dvh - 32px));
+          border: 1px solid var(--ha-card-border-color, var(--divider-color, rgba(0, 0, 0, 0.12)));
+          border-radius: var(--ha-dialog-border-radius, var(--ha-card-border-radius, 16px));
+          background: var(--card-background-color, var(--ha-card-background, #ffffff));
+          color: var(--primary-text-color, #212121);
+          box-shadow: 0 16px 48px rgba(0, 0, 0, 0.28);
+          overflow: hidden;
+        }
+        dialog.ha-modal[open] {
+          display: flex;
+          flex-direction: column;
+        }
+        dialog.ha-modal::backdrop {
+          background: var(--mdc-dialog-scrim-color, rgba(0, 0, 0, 0.6));
+        }
+        @media (max-width: 600px) {
+          dialog.ha-modal {
+            width: 100vw;
+            max-width: 100vw;
+            height: 100vh;
+            height: 100dvh;
+            max-height: 100dvh;
+            margin: 0;
+            border: none;
+            border-radius: 0;
+            box-shadow: none;
+            padding-top: env(safe-area-inset-top, 0px);
+            padding-bottom: env(safe-area-inset-bottom, 0px);
+            padding-left: env(safe-area-inset-left, 0px);
+            padding-right: env(safe-area-inset-right, 0px);
+          }
+        }
+        .ha-modal-surface {
+          display: flex;
+          flex-direction: column;
+          width: 100%;
+          height: 100%;
+          min-height: 0;
+          margin: 0;
+          overflow: hidden;
+        }
+        .ha-modal-header {
+          position: relative;
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          min-height: 52px;
+          padding: 6px 12px;
+          border-bottom: 1px solid var(--divider-color, rgba(0, 0, 0, 0.12));
+          flex-shrink: 0;
+        }
+        .ha-modal-title {
+          flex: 1;
+          min-width: 0;
+          margin: 0;
+          font-size: 15px;
+          font-weight: 600;
+          color: var(--primary-text-color, #212121);
+          overflow: hidden;
+          text-overflow: ellipsis;
+          white-space: nowrap;
+        }
+        .ha-modal-actions {
+          position: relative;
+          display: inline-flex;
+          align-items: center;
+          gap: 4px;
+          flex-shrink: 0;
+        }
+        .ha-modal-icon-btn {
+          appearance: none;
+          width: 36px;
+          height: 36px;
+          padding: 0;
+          border: none;
+          border-radius: 50%;
+          background: transparent;
+          color: var(--secondary-text-color, #727272);
           display: inline-flex;
           align-items: center;
           justify-content: center;
+          cursor: pointer;
           flex-shrink: 0;
+          transition: color 0.15s ease, background-color 0.15s ease;
         }
-        .popover-close-btn ha-icon {
-          --mdc-icon-size: 14px;
+        .ha-modal-icon-btn:hover {
+          color: var(--primary-text-color, #212121);
+          background: var(--secondary-background-color, rgba(0, 0, 0, 0.06));
+          background: color-mix(in srgb, var(--primary-text-color, #212121) 8%, transparent);
         }
-        .popover-close-btn:hover {
-          color: var(--an-text);
-          border-color: var(--an-primary);
+        .ha-modal-confirm-btn {
+          appearance: none;
+          width: 36px;
+          height: 36px;
+          padding: 0;
+          border: none;
+          border-radius: 50%;
+          background: var(--primary-color, #03a9f4);
+          color: var(--text-primary-color, #ffffff);
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          cursor: pointer;
+          flex-shrink: 0;
+          transition: opacity 0.15s ease;
         }
-        .popover-body {
+        .ha-modal-confirm-btn:hover {
+          opacity: 0.9;
+        }
+        .ha-modal-confirm-btn:disabled {
+          opacity: 0.45;
+          cursor: not-allowed;
+        }
+        .ha-modal-body {
+          flex: 1;
+          min-height: 0;
+          overflow-y: auto;
+          -webkit-overflow-scrolling: touch;
+          overscroll-behavior: contain;
+          padding: 14px 16px 16px;
+          display: flex;
+          flex-direction: column;
+          gap: 10px;
+          font-size: 12.5px;
+          line-height: 1.45;
+          color: var(--secondary-text-color, #727272);
+        }
+        .ha-modal-field {
           display: flex;
           flex-direction: column;
           gap: 6px;
-          color: var(--an-muted);
+        }
+        .ha-modal-label {
+          font-size: 12px;
+          font-weight: 600;
+          color: var(--primary-text-color, #212121);
+        }
+        .ha-modal-input-row {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+        }
+        .ha-modal-input {
+          flex: 1;
+          width: 100%;
+          box-sizing: border-box;
+          padding: 8px 10px;
+          border-radius: 8px;
+          border: 1px solid var(--divider-color, rgba(0, 0, 0, 0.22));
+          background: var(--secondary-background-color, #f5f5f5);
+          color: var(--primary-text-color, #212121);
+          font-family: inherit;
+          font-size: 13.5px;
+          font-weight: 500;
+          font-variant-numeric: tabular-nums;
+          outline: none;
+        }
+        .ha-modal-input:focus {
+          border-color: var(--primary-color, #03a9f4);
+        }
+        .ha-modal-unit {
+          font-size: 13px;
+          font-weight: 600;
+          color: var(--secondary-text-color, #727272);
+          flex-shrink: 0;
+        }
+        .ha-modal-hint {
+          padding: 8px 10px;
+          border-radius: 8px;
+          background: var(--secondary-background-color, #f5f5f5);
+          border: 1px solid var(--divider-color, rgba(0, 0, 0, 0.12));
+          font-size: 11.5px;
+          color: var(--secondary-text-color, #727272);
+        }
+        .ha-modal-error {
+          font-size: 12px;
+          font-weight: 500;
+          color: var(--error-color, #db4437);
         }
         .popover-item {
           display: flex;
           flex-direction: column;
-          gap: 1.5px;
+          gap: 2px;
         }
         .popover-item-title {
           font-weight: 600;
-          color: var(--an-text);
-        }
-        .pct-edit-popover {
-          position: absolute;
-          z-index: 9;
-          display: flex;
-          flex-direction: column;
-          gap: 6px;
-          padding: 8px 10px;
-          border-radius: 10px;
-          background: var(--an-bg);
-          border: 1px solid var(--an-border);
-          box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
-          box-sizing: border-box;
-          min-width: 196px;
-          max-width: calc(100% - 24px);
-        }
-        .pct-edit-title {
-          font-size: 11px;
-          font-weight: 600;
-          color: var(--an-muted);
-        }
-        .pct-edit-controls {
-          display: flex;
-          align-items: center;
-          gap: 6px;
-        }
-        .pct-edit-input {
-          width: 78px;
-          box-sizing: border-box;
-          padding: 5px 7px;
-          border-radius: 7px;
-          border: 1px solid var(--an-border);
-          background: var(--an-surface);
-          color: var(--an-text);
-          font-size: 12.5px;
-          font-weight: 600;
-          font-variant-numeric: tabular-nums;
-          outline: none;
-        }
-        .pct-edit-input:focus {
-          border-color: var(--an-primary);
-        }
-        .pct-edit-unit {
-          font-size: 12px;
-          font-weight: 600;
-          color: var(--an-muted);
-        }
-        .pct-action-btn {
-          appearance: none;
-          display: inline-flex;
-          align-items: center;
-          justify-content: center;
-          width: 28px;
-          height: 28px;
-          padding: 0;
-          border-radius: 7px;
-          border: 1px solid var(--an-border);
-          background: var(--an-surface);
-          color: var(--an-text);
-          cursor: pointer;
-          flex-shrink: 0;
-        }
-        .pct-action-btn ha-icon {
-          --mdc-icon-size: 15px;
-        }
-        .pct-action-btn.save {
-          background: var(--an-primary);
-          border-color: var(--an-primary);
-          color: var(--an-on-primary);
-        }
-        .pct-action-btn:hover {
-          border-color: var(--an-primary);
+          color: var(--primary-text-color, #212121);
         }
         .choice-btn:focus-visible,
         .icon-btn:focus-visible,
@@ -4107,9 +4615,9 @@ class AetherNoiseCard extends HTMLElement {
         .info-pill:focus-visible,
         button.editable-pct-pill:focus-visible,
         button.telemetry-nudge-pill:focus-visible,
-        .popover-close-btn:focus-visible,
-        .pct-action-btn:focus-visible,
-        .pct-edit-input:focus-visible,
+        .ha-modal-icon-btn:focus-visible,
+        .ha-modal-confirm-btn:focus-visible,
+        .ha-modal-input:focus-visible,
         .btn-primary:focus-visible,
         .btn-secondary:focus-visible,
         .btn-danger:focus-visible,
@@ -4119,7 +4627,7 @@ class AetherNoiseCard extends HTMLElement {
         input[type="range"]:focus-visible,
         .settings-gear-btn:focus-visible,
         .drawer-close-btn:focus-visible {
-          outline: 2px solid var(--an-primary);
+          outline: 2px solid var(--primary-color, #03a9f4);
           outline-offset: 2px;
         }
         .settings-gear-btn {
@@ -4322,6 +4830,66 @@ class AetherNoiseCard extends HTMLElement {
 
             <div class="console-scroll">
               <section class="section-card" aria-label="Four Section Sleep Mixer">
+                <!-- PRESET SELECTOR & SAVE/MANAGE TOOLBAR -->
+                <div class="preset-toolbar" data-role="preset-toolbar">
+                  <ha-icon
+                    class="preset-toolbar-icon"
+                    icon="mdi:bookmark-music-outline"
+                    aria-hidden="true"
+                  ></ha-icon>
+                  <select
+                    class="compact-select preset-select"
+                    data-role="preset-select"
+                    title="Select Soundscape Preset"
+                    aria-label="Soundscape Preset"
+                  ></select>
+                  <div class="preset-actions">
+                    <button
+                      type="button"
+                      class="icon-btn preset-action-btn"
+                      data-role="preset-overwrite-btn"
+                      data-haptic="light"
+                      title="Save Changes to Current Preset"
+                      aria-label="Save Changes to Current Preset"
+                      disabled
+                    >
+                      <ha-icon icon="mdi:content-save-outline" aria-hidden="true"></ha-icon>
+                    </button>
+                    <button
+                      type="button"
+                      class="icon-btn preset-action-btn"
+                      data-role="preset-new-btn"
+                      data-haptic="light"
+                      title="Save Current Mix as New Preset"
+                      aria-label="Save Current Mix as New Preset"
+                    >
+                      <ha-icon icon="mdi:bookmark-plus-outline" aria-hidden="true"></ha-icon>
+                    </button>
+                    <button
+                      type="button"
+                      class="icon-btn preset-action-btn"
+                      data-role="preset-rename-btn"
+                      data-haptic="light"
+                      title="Rename Preset"
+                      aria-label="Rename Preset"
+                      disabled
+                    >
+                      <ha-icon icon="mdi:pencil-outline" aria-hidden="true"></ha-icon>
+                    </button>
+                    <button
+                      type="button"
+                      class="icon-btn preset-action-btn danger"
+                      data-role="preset-delete-btn"
+                      data-haptic="heavy"
+                      title="Delete Preset"
+                      aria-label="Delete Preset"
+                      disabled
+                    >
+                      <ha-icon icon="mdi:delete-outline" aria-hidden="true"></ha-icon>
+                    </button>
+                  </div>
+                </div>
+
                 <!-- 1. MASKING -->
                 <div class="layer-block" data-layer="1">
                   <div class="section-header-left">
@@ -4672,68 +5240,148 @@ class AetherNoiseCard extends HTMLElement {
               </div>
             </div>
 
-            <!-- Shared Anchored Info Explanation Popover (Safe-DOM populated) -->
-            <div
-              class="floating-popover"
+            <!-- Soundscape Explanation View Modal (MODAL-* Top-Layer <dialog>) -->
+            <dialog
+              class="ha-modal"
               data-role="info-popover"
-              role="dialog"
-              aria-label="Soundscape Explanation"
-              hidden
+              data-modal-kind="view"
+              aria-labelledby="an-info-modal-title"
             >
-              <div class="popover-header">
-                <span data-role="info-popover-title"></span>
-                <button
-                  type="button"
-                  class="popover-close-btn"
-                  data-role="info-popover-close"
-                  data-haptic="light"
-                  title="Close Explanation"
-                  aria-label="Close Explanation"
-                >
-                  <ha-icon icon="mdi:close" aria-hidden="true"></ha-icon>
-                </button>
+              <div class="ha-modal-surface">
+                <header class="ha-modal-header" data-role="modal-header">
+                  <button
+                    type="button"
+                    class="ha-modal-icon-btn"
+                    data-role="info-popover-close"
+                    data-modal-action="close"
+                    data-haptic="light"
+                    title="Close Explanation"
+                    aria-label="Close Explanation"
+                  >
+                    <ha-icon icon="mdi:close" aria-hidden="true"></ha-icon>
+                  </button>
+                  <h2
+                    class="ha-modal-title"
+                    id="an-info-modal-title"
+                    data-role="info-popover-title"
+                  ></h2>
+                </header>
+                <div class="ha-modal-body" data-role="info-popover-body"></div>
               </div>
-              <div class="popover-body" data-role="info-popover-body"></div>
-            </div>
+            </dialog>
 
-            <!-- Shared Manual % Direct-Entry Popover -->
-            <div
-              class="pct-edit-popover"
+            <!-- Direct Percentage Entry Form Modal (MODAL-* Top-Layer <dialog>) -->
+            <dialog
+              class="ha-modal"
               data-role="pct-edit-popover"
-              role="dialog"
-              aria-label="Edit Percentage Value"
-              hidden
+              data-modal-kind="form"
+              aria-labelledby="an-pct-modal-title"
             >
-              <div class="pct-edit-title" data-role="pct-edit-title">Set Value</div>
-              <div class="pct-edit-controls">
-                <input
-                  type="number"
-                  class="pct-edit-input"
-                  data-role="pct-edit-input"
-                  aria-label="Percentage Value"
-                />
-                <span class="pct-edit-unit">%</span>
-                <button
-                  type="button"
-                  class="pct-action-btn save"
-                  data-role="pct-edit-save"
-                  title="Save Value"
-                  aria-label="Save Value"
-                >
-                  <ha-icon icon="mdi:content-save-outline" aria-hidden="true"></ha-icon>
-                </button>
-                <button
-                  type="button"
-                  class="pct-action-btn"
-                  data-role="pct-edit-close"
-                  data-haptic="light"
-                  title="Close"
-                  aria-label="Close"
-                >
-                  <ha-icon icon="mdi:close" aria-hidden="true"></ha-icon>
-                </button>
-              </div>
-            </div>
+              <form class="ha-modal-surface" data-role="pct-edit-form" novalidate>
+                <header class="ha-modal-header" data-role="modal-header">
+                  <button
+                    type="button"
+                    class="ha-modal-icon-btn"
+                    data-role="pct-edit-close"
+                    data-modal-action="close"
+                    data-haptic="light"
+                    title="Cancel"
+                    aria-label="Cancel"
+                  >
+                    <ha-icon icon="mdi:close" aria-hidden="true"></ha-icon>
+                  </button>
+                  <h2
+                    class="ha-modal-title"
+                    id="an-pct-modal-title"
+                    data-role="pct-edit-title"
+                  >Set Value</h2>
+                  <div class="ha-modal-actions">
+                    <button
+                      type="submit"
+                      class="ha-modal-confirm-btn"
+                      data-role="pct-edit-save"
+                      data-modal-action="confirm"
+                      title="Save Value"
+                      aria-label="Save Value"
+                    >
+                      <ha-icon icon="mdi:check" aria-hidden="true"></ha-icon>
+                    </button>
+                  </div>
+                </header>
+                <div class="ha-modal-body">
+                  <div class="ha-modal-field">
+                    <label class="ha-modal-label" for="an-pct-edit-input">Percentage</label>
+                    <div class="ha-modal-input-row">
+                      <input
+                        id="an-pct-edit-input"
+                        type="number"
+                        class="ha-modal-input"
+                        data-role="pct-edit-input"
+                        aria-label="Percentage Value"
+                      />
+                      <span class="ha-modal-unit">%</span>
+                    </div>
+                  </div>
+                </div>
+              </form>
+            </dialog>
+
+            <!-- Save New Preset / Rename Preset Form Modal (MODAL-* Top-Layer <dialog>) -->
+            <dialog
+              class="ha-modal"
+              data-role="preset-form-modal"
+              data-modal-kind="form"
+              aria-labelledby="an-preset-modal-title"
+            >
+              <form class="ha-modal-surface" data-role="preset-modal-form" novalidate>
+                <header class="ha-modal-header" data-role="modal-header">
+                  <button
+                    type="button"
+                    class="ha-modal-icon-btn"
+                    data-role="preset-modal-close"
+                    data-modal-action="close"
+                    data-haptic="light"
+                    title="Cancel"
+                    aria-label="Cancel"
+                  >
+                    <ha-icon icon="mdi:close" aria-hidden="true"></ha-icon>
+                  </button>
+                  <h2
+                    class="ha-modal-title"
+                    id="an-preset-modal-title"
+                    data-role="preset-modal-title"
+                  >Save Preset</h2>
+                  <div class="ha-modal-actions">
+                    <button
+                      type="submit"
+                      class="ha-modal-confirm-btn"
+                      data-role="preset-modal-save"
+                      data-modal-action="confirm"
+                      title="Save Preset"
+                      aria-label="Save Preset"
+                    >
+                      <ha-icon icon="mdi:check" aria-hidden="true"></ha-icon>
+                    </button>
+                  </div>
+                </header>
+                <div class="ha-modal-body">
+                  <div class="ha-modal-field">
+                    <label class="ha-modal-label" for="an-preset-name-input">Preset Name</label>
+                    <input
+                      id="an-preset-name-input"
+                      type="text"
+                      maxlength="48"
+                      class="ha-modal-input"
+                      data-role="preset-name-input"
+                      placeholder="e.g. Rainy Cabin"
+                      aria-label="Preset Name"
+                    />
+                  </div>
+                  <div class="ha-modal-hint" data-role="preset-modal-summary"></div>
+                  <div class="ha-modal-error" data-role="preset-modal-error" hidden></div>
+                </div>
+              </form>
+            </dialog>
           </div>
         </div>
 
@@ -4951,59 +5599,61 @@ class AetherNoiseCard extends HTMLElement {
     durSelect.value = this._selectedDuration;
   }
 
-  /* -------------- Floating Info Popovers & Manual % Edit Popup ------------- */
+  /* -------- Native Top-Layer <dialog> Modals (Info, % Edit, Preset) -------- */
 
-  _positionPopoverNearAnchor(popoverEl, anchorEl) {
-    const shell = this.shadowRoot?.querySelector('[data-role="console-shell"]');
-    if (!popoverEl || !anchorEl || !shell) return;
-    const shellRect = shell.getBoundingClientRect();
-    const anchorRect = anchorEl.getBoundingClientRect();
-    if (shellRect.width <= 0 || shellRect.height <= 0) return;
-
-    popoverEl.style.top = "8px";
-    popoverEl.style.left = "12px";
-    const popRect = popoverEl.getBoundingClientRect();
-    const popW = popRect.width || 240;
-    const popH = popRect.height || 120;
-
-    let left = anchorRect.left - shellRect.left;
-    if (left + popW > shellRect.width - 10) {
-      left = shellRect.width - popW - 10;
-    }
-    left = Math.max(10, left);
-
-    let top = anchorRect.bottom - shellRect.top + 6;
-    if (top + popH > shellRect.height - 10) {
-      const above = anchorRect.top - shellRect.top - popH - 6;
-      if (above >= 8) {
-        top = above;
-      } else {
-        top = Math.max(8, shellRect.height - popH - 10);
+  _openModalDialog(dialogEl) {
+    if (!dialogEl) return;
+    if (typeof dialogEl.showModal === "function") {
+      if (!dialogEl.open) {
+        try {
+          dialogEl.showModal();
+        } catch (_) {
+          dialogEl.setAttribute("open", "");
+        }
       }
+    } else {
+      dialogEl.setAttribute("open", "");
     }
-
-    popoverEl.style.left = `${Math.round(left)}px`;
-    popoverEl.style.top = `${Math.round(top)}px`;
   }
 
-  _closeInfoPopover() {
+  _closeModalDialog(dialogEl) {
+    if (!dialogEl) return;
+    if (typeof dialogEl.close === "function") {
+      if (dialogEl.open) {
+        try {
+          dialogEl.close();
+        } catch (_) {
+          dialogEl.removeAttribute("open");
+        }
+      }
+    } else {
+      dialogEl.removeAttribute("open");
+    }
+  }
+
+  _resetInfoPopoverState() {
     if (this._activeInfoAnchor) {
       this._activeInfoAnchor.setAttribute("aria-expanded", "false");
     }
     this._activeInfoTopic = null;
     this._activeInfoAnchor = null;
-    const pop = this.shadowRoot?.querySelector('[data-role="info-popover"]');
-    if (pop) {
-      pop.hidden = true;
-    }
+  }
+
+  _closeInfoPopover() {
+    this._resetInfoPopoverState();
+    const dlg = this.shadowRoot?.querySelector('[data-role="info-popover"]');
+    this._closeModalDialog(dlg);
   }
 
   _toggleInfoPopover(topic, anchorEl) {
-    this._closePctEditor();
-    if (this._activeInfoTopic === topic && this._activeInfoAnchor === anchorEl) {
+    const dlg = this.shadowRoot?.querySelector('[data-role="info-popover"]');
+    if (!dlg) return;
+    if (dlg.open && this._activeInfoTopic === topic && this._activeInfoAnchor === anchorEl) {
       this._closeInfoPopover();
       return;
     }
+    this._closePctEditor();
+    this._closePresetModal();
     if (this._activeInfoAnchor) {
       this._activeInfoAnchor.setAttribute("aria-expanded", "false");
     }
@@ -5012,13 +5662,8 @@ class AetherNoiseCard extends HTMLElement {
     if (anchorEl) {
       anchorEl.setAttribute("aria-expanded", "true");
     }
-    const pop = this.shadowRoot?.querySelector('[data-role="info-popover"]');
-    if (!pop) return;
     this._renderInfoPopoverContent(topic);
-    pop.hidden = false;
-    if (anchorEl) {
-      this._positionPopoverNearAnchor(pop, anchorEl);
-    }
+    this._openModalDialog(dlg);
   }
 
   _renderInfoPopoverContent(topic) {
@@ -5175,24 +5820,23 @@ class AetherNoiseCard extends HTMLElement {
 
   _closePctEditor() {
     this._pctEditSpec = null;
-    const pop = this.shadowRoot?.querySelector('[data-role="pct-edit-popover"]');
-    if (pop) {
-      pop.hidden = true;
-    }
+    const dlg = this.shadowRoot?.querySelector('[data-role="pct-edit-popover"]');
+    this._closeModalDialog(dlg);
   }
 
-  _openPctEditor(spec, anchorEl) {
+  _openPctEditor(spec) {
     if (this._isControlLockedForCaller()) {
       this._haptic("failure");
       this._setNotice("Station controls are locked to Home Assistant Administrators.", "warning");
       return;
     }
     this._closeInfoPopover();
+    this._closePresetModal();
     this._pctEditSpec = spec;
-    const pop = this.shadowRoot?.querySelector('[data-role="pct-edit-popover"]');
+    const dlg = this.shadowRoot?.querySelector('[data-role="pct-edit-popover"]');
     const titleEl = this.shadowRoot?.querySelector('[data-role="pct-edit-title"]');
     const inputEl = this.shadowRoot?.querySelector('[data-role="pct-edit-input"]');
-    if (!pop || !titleEl || !inputEl) return;
+    if (!dlg || !titleEl || !inputEl) return;
 
     titleEl.textContent = spec.title;
     inputEl.min = String(spec.min);
@@ -5200,10 +5844,7 @@ class AetherNoiseCard extends HTMLElement {
     inputEl.step = String(spec.step);
     inputEl.value = String(spec.current);
 
-    pop.hidden = false;
-    if (anchorEl) {
-      this._positionPopoverNearAnchor(pop, anchorEl);
-    }
+    this._openModalDialog(dlg);
     window.requestAnimationFrame(() => {
       try {
         inputEl.focus();
@@ -5241,6 +5882,246 @@ class AetherNoiseCard extends HTMLElement {
     this._closePctEditor();
   }
 
+  _setPresetModalError(message = "") {
+    const errEl = this.shadowRoot?.querySelector('[data-role="preset-modal-error"]');
+    if (!errEl) return;
+    const text = String(message || "").trim();
+    errEl.textContent = text;
+    errEl.hidden = !text;
+  }
+
+  _closePresetModal() {
+    this._presetModalMode = null;
+    this._presetModalTargetId = null;
+    this._setPresetModalError("");
+    const dlg = this.shadowRoot?.querySelector('[data-role="preset-form-modal"]');
+    this._closeModalDialog(dlg);
+  }
+
+  _openPresetModal(mode = "create") {
+    if (this._isControlLockedForCaller()) {
+      this._haptic("failure");
+      this._setNotice("Station controls are locked to Home Assistant Administrators.", "warning");
+      return;
+    }
+    if (this._presetActionPending) return;
+
+    const active = this._getActivePresetObject();
+    if (mode === "rename" && (!active || active.builtin || active.id === DEFAULT_PRESET_ID)) {
+      this._haptic("warning");
+      this._setNotice("The Default preset cannot be renamed.", "warning", false);
+      return;
+    }
+
+    this._closeInfoPopover();
+    this._closePctEditor();
+
+    const dlg = this.shadowRoot?.querySelector('[data-role="preset-form-modal"]');
+    const titleEl = this.shadowRoot?.querySelector('[data-role="preset-modal-title"]');
+    const inputEl = this.shadowRoot?.querySelector('[data-role="preset-name-input"]');
+    const summaryEl = this.shadowRoot?.querySelector('[data-role="preset-modal-summary"]');
+    const saveBtn = this.shadowRoot?.querySelector('[data-role="preset-modal-save"]');
+    if (!dlg || !titleEl || !inputEl || !summaryEl) return;
+
+    this._presetModalMode = mode;
+    this._presetModalTargetId = mode === "rename" ? active.id : null;
+    this._setPresetModalError("");
+
+    if (mode === "rename") {
+      titleEl.textContent = "Rename Preset";
+      inputEl.value = active.name;
+      summaryEl.textContent = `Saved mix: ${summarizePresetMixer(active.settings)}`;
+      if (saveBtn) {
+        saveBtn.title = "Save Preset Name";
+        saveBtn.setAttribute("aria-label", "Save Preset Name");
+      }
+    } else {
+      titleEl.textContent = "Save Preset";
+      inputEl.value = "";
+      summaryEl.textContent = `Current 4-section mix: ${summarizePresetMixer(this._station)}`;
+      if (saveBtn) {
+        saveBtn.title = "Save Preset";
+        saveBtn.setAttribute("aria-label", "Save Preset");
+      }
+    }
+
+    this._openModalDialog(dlg);
+    window.requestAnimationFrame(() => {
+      try {
+        inputEl.focus();
+        inputEl.select();
+      } catch (_) {}
+    });
+  }
+
+  async _submitPresetModal() {
+    if (this._isControlLockedForCaller()) {
+      this._haptic("failure");
+      this._setPresetModalError("Station controls are locked to Home Assistant Administrators.");
+      return;
+    }
+    if (this._presetActionPending) return;
+
+    const mode = this._presetModalMode || "create";
+    const targetId = this._presetModalTargetId;
+    const inputEl = this.shadowRoot?.querySelector('[data-role="preset-name-input"]');
+    const cleanName = String(inputEl?.value ?? "")
+      .replace(/\s+/g, " ")
+      .trim();
+
+    if (!cleanName) {
+      this._haptic("failure");
+      this._setPresetModalError("Enter a preset name.");
+      inputEl?.focus();
+      return;
+    }
+    if (cleanName.length > 48) {
+      this._haptic("failure");
+      this._setPresetModalError("Preset name must be 48 characters or fewer.");
+      inputEl?.focus();
+      return;
+    }
+    if (cleanName.toLowerCase() === DEFAULT_PRESET_NAME.toLowerCase()) {
+      this._haptic("failure");
+      this._setPresetModalError('"Default" is reserved for the built-in preset.');
+      inputEl?.focus();
+      return;
+    }
+
+    const presets = normalizePresetsList(this._station?.presets);
+    const duplicate = presets.find(
+      (p) =>
+        p.name.toLowerCase() === cleanName.toLowerCase() &&
+        (mode !== "rename" || p.id !== targetId)
+    );
+    if (duplicate) {
+      this._haptic("failure");
+      this._setPresetModalError(`A preset named "${duplicate.name}" already exists.`);
+      inputEl?.focus();
+      return;
+    }
+    if (presets.length >= 64 && mode === "create") {
+      this._haptic("failure");
+      this._setPresetModalError("Maximum of 64 presets reached — delete an unused preset first.");
+      return;
+    }
+
+    this._haptic("light");
+    this._setPresetModalError("");
+
+    if (mode === "create" && this._mixerDebounceTimer) {
+      clearTimeout(this._mixerDebounceTimer);
+      this._mixerDebounceTimer = null;
+    }
+    const snapshot = extractPresetMixerSettings(this._station);
+    if (mode === "create") {
+      this._pendingMixerPatch = {};
+    }
+
+    this._presetActionPending = true;
+    this._syncControlsFromStation();
+
+    try {
+      if (this._hass && typeof this._hass.callWS === "function") {
+        const res = await this._hass.callWS({
+          type: `${INTEGRATION_DOMAIN}/mutate`,
+          action: mode === "rename" ? "rename_preset" : "save_preset",
+          payload:
+            mode === "rename"
+              ? { preset_id: targetId, name: cleanName }
+              : { name: cleanName, settings: snapshot },
+          op_id: `${CARD_PREFIX}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+        });
+        if (res?.state) {
+          this._applyBackendPayload(res.state);
+        }
+      } else if (mode === "rename") {
+        this._station.presets = presets.map((p) =>
+          p.id === targetId ? { ...p, name: cleanName, updated_at: Date.now() } : p
+        );
+        this._recomputeStationPresetState(this._station);
+      } else {
+        const newId = `preset_${Math.random().toString(36).slice(2, 10)}`;
+        const entry = {
+          id: newId,
+          name: cleanName,
+          builtin: false,
+          updated_at: Date.now(),
+          settings: snapshot,
+        };
+        this._station.presets = [...presets, entry];
+        this._station.active_preset_id = newId;
+        this._station.active_preset_name = cleanName;
+        this._station.active_preset_modified = false;
+      }
+
+      this._closePresetModal();
+      this._setNotice(
+        mode === "rename"
+          ? `Renamed preset to "${cleanName}".`
+          : `Saved preset "${cleanName}".`,
+        "success",
+        false
+      );
+    } catch (err) {
+      this._haptic("failure");
+      this._setPresetModalError(err?.message || "Unable to save preset.");
+    } finally {
+      this._presetActionPending = false;
+      this._syncControlsFromStation();
+    }
+  }
+
+  _bindSelectInteractionGuard(selectEl, onFlush) {
+    if (!selectEl || selectEl._guardBound) return;
+    selectEl._guardBound = true;
+    selectEl._isInteracting = false;
+    selectEl._blurTimer = null;
+
+    const markActive = () => {
+      if (selectEl._blurTimer) {
+        clearTimeout(selectEl._blurTimer);
+        selectEl._blurTimer = null;
+      }
+      selectEl._isInteracting = true;
+    };
+
+    const scheduleRelease = () => {
+      if (selectEl._blurTimer) {
+        clearTimeout(selectEl._blurTimer);
+      }
+      selectEl._blurTimer = setTimeout(() => {
+        selectEl._blurTimer = null;
+        const stillFocused =
+          (typeof selectEl.matches === "function" && selectEl.matches(":focus-within")) ||
+          this.shadowRoot?.activeElement === selectEl;
+        if (!stillFocused) {
+          selectEl._isInteracting = false;
+          if (selectEl._pendingOptionSync && this._domBuilt && this.isConnected) {
+            selectEl._pendingOptionSync = false;
+            if (typeof onFlush === "function") {
+              onFlush();
+            }
+          }
+        }
+      }, 260);
+    };
+
+    selectEl.addEventListener("pointerdown", markActive, { passive: true });
+    selectEl.addEventListener("touchstart", markActive, { passive: true });
+    selectEl.addEventListener("focusin", markActive);
+    selectEl.addEventListener("focusout", scheduleRelease);
+  }
+
+  _isSelectBusy(selectEl) {
+    if (!selectEl) return false;
+    if (selectEl._isInteracting) return true;
+    if (typeof selectEl.matches === "function" && selectEl.matches(":focus-within")) {
+      return true;
+    }
+    return this.shadowRoot?.activeElement === selectEl;
+  }
+
   _bindInteractiveEvents() {
     const gearBtn = this.shadowRoot.querySelector('[data-role="settings-gear"]');
     const closeBtn = this.shadowRoot.querySelector('[data-role="settings-close"]');
@@ -5248,15 +6129,19 @@ class AetherNoiseCard extends HTMLElement {
     const infoPopover = this.shadowRoot.querySelector('[data-role="info-popover"]');
     const infoCloseBtn = this.shadowRoot.querySelector('[data-role="info-popover-close"]');
     const pctPopover = this.shadowRoot.querySelector('[data-role="pct-edit-popover"]');
-    const pctInput = this.shadowRoot.querySelector('[data-role="pct-edit-input"]');
-    const pctSaveBtn = this.shadowRoot.querySelector('[data-role="pct-edit-save"]');
+    const pctForm = this.shadowRoot.querySelector('[data-role="pct-edit-form"]');
     const pctCloseBtn = this.shadowRoot.querySelector('[data-role="pct-edit-close"]');
+    const presetModal = this.shadowRoot.querySelector('[data-role="preset-form-modal"]');
+    const presetForm = this.shadowRoot.querySelector('[data-role="preset-modal-form"]');
+    const presetCloseBtn = this.shadowRoot.querySelector('[data-role="preset-modal-close"]');
+    const presetNameInput = this.shadowRoot.querySelector('[data-role="preset-name-input"]');
 
     gearBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       if (gearBtn.hidden) return;
       this._closeInfoPopover();
       this._closePctEditor();
+      this._closePresetModal();
       this._toggleDrawer(!this._drawerOpen);
     });
     closeBtn.addEventListener("click", (ev) => {
@@ -5266,6 +6151,32 @@ class AetherNoiseCard extends HTMLElement {
     backdrop.addEventListener("click", (ev) => {
       ev.stopPropagation();
       this._toggleDrawer(false);
+    });
+
+    const bindDialogBackdropAndState = (dialogEl, onClosed) => {
+      if (!dialogEl) return;
+      dialogEl.addEventListener("click", (ev) => {
+        if (ev.target === dialogEl) {
+          this._closeModalDialog(dialogEl);
+        }
+      });
+      dialogEl.addEventListener("close", () => {
+        if (typeof onClosed === "function") {
+          onClosed();
+        }
+      });
+    };
+
+    bindDialogBackdropAndState(infoPopover, () => {
+      this._resetInfoPopoverState();
+    });
+    bindDialogBackdropAndState(pctPopover, () => {
+      this._pctEditSpec = null;
+    });
+    bindDialogBackdropAndState(presetModal, () => {
+      this._presetModalMode = null;
+      this._presetModalTargetId = null;
+      this._setPresetModalError("");
     });
 
     const bindInfoTrigger = (role, topic) => {
@@ -5286,14 +6197,13 @@ class AetherNoiseCard extends HTMLElement {
     bindInfoTrigger("nature-nudge-pill", "telemetry");
     bindInfoTrigger("freq-nudge-pill", "telemetry");
 
-    infoPopover.addEventListener("click", (ev) => ev.stopPropagation());
     infoCloseBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
       this._closeInfoPopover();
     });
 
-    pctPopover.addEventListener("click", (ev) => ev.stopPropagation());
-    pctSaveBtn.addEventListener("click", (ev) => {
+    pctForm.addEventListener("submit", (ev) => {
+      ev.preventDefault();
       ev.stopPropagation();
       this._commitPctEditor();
     });
@@ -5301,59 +6211,91 @@ class AetherNoiseCard extends HTMLElement {
       ev.stopPropagation();
       this._closePctEditor();
     });
-    pctInput.addEventListener("keydown", (ev) => {
-      if (ev.key === "Enter") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        this._commitPctEditor();
-      } else if (ev.key === "Escape") {
-        ev.preventDefault();
-        ev.stopPropagation();
-        this._closePctEditor();
+
+    presetForm.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      this._submitPresetModal();
+    });
+    presetCloseBtn.addEventListener("click", (ev) => {
+      ev.stopPropagation();
+      this._closePresetModal();
+    });
+    presetNameInput.addEventListener("input", () => {
+      if (!this.shadowRoot.querySelector('[data-role="preset-modal-error"]')?.hidden) {
+        this._setPresetModalError("");
       }
     });
+
+    // Preset selector & action toolbar
+    const presetSelect = this.shadowRoot.querySelector('[data-role="preset-select"]');
+    this._bindSelectInteractionGuard(presetSelect, () => {
+      this._syncPresetControls(
+        this._station || DEFAULT_STATION_STATE,
+        this._isControlLockedForCaller()
+      );
+    });
+    presetSelect.addEventListener("change", () => {
+      this._haptic("selection");
+      this._handlePresetSelectChange(presetSelect.value);
+    });
+
+    this.shadowRoot
+      .querySelector('[data-role="preset-overwrite-btn"]')
+      .addEventListener("click", () => {
+        this._handleOverwriteCurrentPreset();
+      });
+    this.shadowRoot
+      .querySelector('[data-role="preset-new-btn"]')
+      .addEventListener("click", () => {
+        this._openPresetModal("create");
+      });
+    this.shadowRoot
+      .querySelector('[data-role="preset-rename-btn"]')
+      .addEventListener("click", () => {
+        this._openPresetModal("rename");
+      });
+    this.shadowRoot
+      .querySelector('[data-role="preset-delete-btn"]')
+      .addEventListener("click", () => {
+        this._handleDeleteCurrentPreset();
+      });
 
     // Clickable section-header % pills
     const warmthBadge = this.shadowRoot.querySelector('[data-role="warmth-badge"]');
     warmthBadge.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      this._openPctEditor(
-        {
-          title: "Masking Warmth (0–100%)",
-          min: 0,
-          max: 100,
-          step: 1,
-          current: Math.round(Number(this._station?.warmth) || 0),
-          onSave: (val) => {
-            this._triggerLayerHighlight(1);
-            const patch = { warmth: val };
-            if (this._station?.base_type === "none" && val > 0) {
-              patch.base_type = this._lastNonZeroBaseType || "colored_noise";
-            }
-            this._queueMixerPatch(patch);
-          },
+      this._openPctEditor({
+        title: "Masking Warmth (0–100%)",
+        min: 0,
+        max: 100,
+        step: 1,
+        current: Math.round(Number(this._station?.warmth) || 0),
+        onSave: (val) => {
+          this._triggerLayerHighlight(1);
+          const patch = { warmth: val };
+          if (this._station?.base_type === "none" && val > 0) {
+            patch.base_type = this._lastNonZeroBaseType || "colored_noise";
+          }
+          this._queueMixerPatch(patch);
         },
-        warmthBadge
-      );
+      });
     });
 
     const fanMixPctBtn = this.shadowRoot.querySelector('[data-role="fan-mix-pct-pill"]');
     fanMixPctBtn.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      this._openPctEditor(
-        {
-          title: "Fan Mix Balance (0–100%)",
-          min: 0,
-          max: 100,
-          step: 1,
-          current: Math.round(Number(this._station?.fan_mix) ?? 50),
-          onSave: (val) => {
-            this._triggerLayerHighlight(1);
-            this._queueMixerPatch({ fan_mix: val });
-          },
+      this._openPctEditor({
+        title: "Fan Mix Balance (0–100%)",
+        min: 0,
+        max: 100,
+        step: 1,
+        current: Math.round(Number(this._station?.fan_mix) ?? 50),
+        onSave: (val) => {
+          this._triggerLayerHighlight(1);
+          this._queueMixerPatch({ fan_mix: val });
         },
-        fanMixPctBtn
-      );
+      });
     });
 
     const natureBadge = this.shadowRoot.querySelector('[data-role="nature-badge"]');
@@ -5365,45 +6307,42 @@ class AetherNoiseCard extends HTMLElement {
         activeLayers.length > 0
           ? Math.round(Math.max(...activeLayers.map((k) => levels[k] || 0)))
           : 0;
-      this._openPctEditor(
-        {
-          title:
-            activeLayers.length > 1
-              ? "Master Organic Nature Blend (0–100%)"
-              : "Organic Nature Mix & Intensity (0–100%)",
-          min: 0,
-          max: 100,
-          step: 1,
-          current: curPct,
-          onSave: (val) => {
-            this._triggerLayerHighlight(2);
-            const nextLevels = { ...levels };
-            let nextLayers = [...activeLayers];
-            if (nextLayers.length === 0 && val > 0) {
-              const fallback = this._lastActiveNatureSource || "ocean";
-              nextLayers = [fallback];
-              nextLevels[fallback] = val;
-            } else if (nextLayers.length === 1) {
-              nextLevels[nextLayers[0]] = val;
-            } else if (nextLayers.length > 1) {
-              const curMax = Math.max(...nextLayers.map((k) => nextLevels[k] || 0));
-              for (const k of nextLayers) {
-                nextLevels[k] =
-                  curMax > 0.5
-                    ? Math.round(clampNum((nextLevels[k] * val) / curMax, 0, 100))
-                    : val;
-              }
+      this._openPctEditor({
+        title:
+          activeLayers.length > 1
+            ? "Master Organic Nature Blend (0–100%)"
+            : "Organic Nature Mix & Intensity (0–100%)",
+        min: 0,
+        max: 100,
+        step: 1,
+        current: curPct,
+        onSave: (val) => {
+          this._triggerLayerHighlight(2);
+          const nextLevels = { ...levels };
+          let nextLayers = [...activeLayers];
+          if (nextLayers.length === 0 && val > 0) {
+            const fallback = this._lastActiveNatureSource || "ocean";
+            nextLayers = [fallback];
+            nextLevels[fallback] = val;
+          } else if (nextLayers.length === 1) {
+            nextLevels[nextLayers[0]] = val;
+          } else if (nextLayers.length > 1) {
+            const curMax = Math.max(...nextLayers.map((k) => nextLevels[k] || 0));
+            for (const k of nextLayers) {
+              nextLevels[k] =
+                curMax > 0.5
+                  ? Math.round(clampNum((nextLevels[k] * val) / curMax, 0, 100))
+                  : val;
             }
-            this._queueMixerPatch({
-              nature_layer: nextLayers[0] || "none",
-              nature_layers: nextLayers,
-              nature_levels: nextLevels,
-              nature_mix: val,
-            });
-          },
+          }
+          this._queueMixerPatch({
+            nature_layer: nextLayers[0] || "none",
+            nature_layers: nextLayers,
+            nature_levels: nextLevels,
+            nature_mix: val,
+          });
         },
-        natureBadge
-      );
+      });
     });
 
     const freqBadge = this.shadowRoot.querySelector('[data-role="freq-badge"]');
@@ -5411,64 +6350,44 @@ class AetherNoiseCard extends HTMLElement {
       ev.stopPropagation();
       const isOff = this._station?.sleep_frequency === "off";
       const curLvl = isOff ? 0 : Number(this._station?.frequency_level) || 0;
-      this._openPctEditor(
-        {
-          title: "Monaural Frequency Level (0–25% Cap)",
-          min: 0,
-          max: 25,
-          step: 0.5,
-          warnAbove: 25,
-          current: Number(curLvl.toFixed(1)),
-          onSave: (val) => {
-            this._triggerLayerHighlight(3);
-            const patch = { frequency_level: val };
-            if (this._station?.sleep_frequency === "off" && val > 0) {
-              patch.sleep_frequency = this._lastNonZeroFreqMode || "theta";
-            }
-            this._queueMixerPatch(patch);
-          },
+      this._openPctEditor({
+        title: "Monaural Frequency Level (0–25% Cap)",
+        min: 0,
+        max: 25,
+        step: 0.5,
+        warnAbove: 25,
+        current: Number(curLvl.toFixed(1)),
+        onSave: (val) => {
+          this._triggerLayerHighlight(3);
+          const patch = { frequency_level: val };
+          if (this._station?.sleep_frequency === "off" && val > 0) {
+            patch.sleep_frequency = this._lastNonZeroFreqMode || "theta";
+          }
+          this._queueMixerPatch(patch);
         },
-        freqBadge
-      );
+      });
     });
 
     const driftBadge = this.shadowRoot.querySelector('[data-role="drift-badge"]');
     driftBadge.addEventListener("click", (ev) => {
       ev.stopPropagation();
-      this._openPctEditor(
-        {
-          title: "Telemetry Drift (0–100%)",
-          min: 0,
-          max: 100,
-          step: 1,
-          current: Math.round(Number(this._station?.telemetry_drift) || 0),
-          onSave: (val) => {
-            this._triggerLayerHighlight(4);
-            this._queueMixerPatch({ telemetry_drift: val });
-          },
+      this._openPctEditor({
+        title: "Telemetry Drift (0–100%)",
+        min: 0,
+        max: 100,
+        step: 1,
+        current: Math.round(Number(this._station?.telemetry_drift) || 0),
+        onSave: (val) => {
+          this._triggerLayerHighlight(4);
+          this._queueMixerPatch({ telemetry_drift: val });
         },
-        driftBadge
-      );
-    });
-
-    this.shadowRoot.addEventListener("click", () => {
-      if (this._activeInfoTopic) {
-        this._closeInfoPopover();
-      }
-      if (this._pctEditSpec) {
-        this._closePctEditor();
-      }
+      });
     });
 
     this.shadowRoot.addEventListener("keydown", (ev) => {
-      if (ev.key === "Escape") {
-        if (this._pctEditSpec) {
-          ev.stopPropagation();
-          this._closePctEditor();
-        } else if (this._activeInfoTopic) {
-          ev.stopPropagation();
-          this._closeInfoPopover();
-        } else if (this._drawerOpen) {
+      if (ev.key === "Escape" && this._drawerOpen) {
+        const hasOpenDialog = Boolean(this.shadowRoot.querySelector("dialog[open]"));
+        if (!hasOpenDialog) {
           ev.stopPropagation();
           this._toggleDrawer(false);
         }
@@ -5507,6 +6426,9 @@ class AetherNoiseCard extends HTMLElement {
     bindRange("drift-slider", "telemetry_drift", 4);
 
     const speakerSelect = this.shadowRoot.querySelector('[data-role="speaker-select"]');
+    this._bindSelectInteractionGuard(speakerSelect, () => {
+      this._syncSpeakerSelectOptions();
+    });
     speakerSelect.addEventListener("change", () => {
       this._haptic("selection");
       this._userPickedSpeaker = true;
@@ -5850,9 +6772,90 @@ class AetherNoiseCard extends HTMLElement {
       }
     }
 
-    if (this.shadowRoot.activeElement !== select) {
-      select.replaceChildren(...options);
-      select.value = preferred;
+    if (this._isSelectBusy(select)) {
+      select._pendingOptionSync = true;
+      return;
+    }
+    select.replaceChildren(...options);
+    select.value = preferred;
+  }
+
+  _syncPresetControls(st, locked) {
+    if (!this._domBuilt) return;
+    const presetSelect = this.shadowRoot.querySelector('[data-role="preset-select"]');
+    const overwriteBtn = this.shadowRoot.querySelector('[data-role="preset-overwrite-btn"]');
+    const newBtn = this.shadowRoot.querySelector('[data-role="preset-new-btn"]');
+    const renameBtn = this.shadowRoot.querySelector('[data-role="preset-rename-btn"]');
+    const deleteBtn = this.shadowRoot.querySelector('[data-role="preset-delete-btn"]');
+    if (!presetSelect) return;
+
+    const presets = normalizePresetsList(st?.presets);
+    const active = presets.find((p) => p.id === st?.active_preset_id) || presets[0];
+    const isCustom = Boolean(active && !active.builtin && active.id !== DEFAULT_PRESET_ID);
+    const isModified = Boolean(st?.active_preset_modified && !st?.random_override_active);
+
+    const optionsSig = presets
+      .map((p) => `${p.id}:${p.id === active.id && isModified ? 1 : 0}:${p.name}`)
+      .join("|");
+
+    if (this._lastPresetOptionsSig !== optionsSig) {
+      if (this._isSelectBusy(presetSelect)) {
+        presetSelect._pendingOptionSync = true;
+      } else {
+        const optionNodes = presets.map((p) => {
+          const opt = document.createElement("option");
+          opt.value = p.id;
+          opt.textContent =
+            p.id === active.id && isModified ? `${p.name} · Edited` : p.name;
+          return opt;
+        });
+        presetSelect.replaceChildren(...optionNodes);
+        this._lastPresetOptionsSig = optionsSig;
+        presetSelect.value = active.id;
+      }
+    } else if (!this._isSelectBusy(presetSelect) && presetSelect.value !== active.id) {
+      presetSelect.value = active.id;
+    }
+
+    const busyOrLocked = Boolean(locked || this._presetActionPending);
+    presetSelect.disabled = busyOrLocked;
+
+    if (overwriteBtn) {
+      const canOverwrite = !busyOrLocked && isCustom && isModified;
+      overwriteBtn.disabled = !canOverwrite;
+      overwriteBtn.dataset.accent = isCustom && isModified ? "true" : "false";
+      const overwriteLabel = !isCustom
+        ? "Default Preset is Read-Only (Save as New Preset)"
+        : isModified
+          ? `Save Changes to "${active.name}"`
+          : `"${active.name}" Has No Unsaved Changes`;
+      overwriteBtn.title = overwriteLabel;
+      overwriteBtn.setAttribute("aria-label", overwriteLabel);
+    }
+
+    if (newBtn) {
+      newBtn.disabled = busyOrLocked;
+      newBtn.dataset.accent = !isCustom && isModified ? "true" : "false";
+      newBtn.title = "Save Current Mix as New Preset";
+      newBtn.setAttribute("aria-label", "Save Current Mix as New Preset");
+    }
+
+    if (renameBtn) {
+      renameBtn.disabled = busyOrLocked || !isCustom;
+      const renameLabel = isCustom
+        ? `Rename Preset "${active.name}"`
+        : "Default Preset Cannot Be Renamed";
+      renameBtn.title = renameLabel;
+      renameBtn.setAttribute("aria-label", renameLabel);
+    }
+
+    if (deleteBtn) {
+      deleteBtn.disabled = busyOrLocked || !isCustom;
+      const deleteLabel = isCustom
+        ? `Delete Preset "${active.name}"`
+        : "Default Preset Cannot Be Deleted";
+      deleteBtn.title = deleteLabel;
+      deleteBtn.setAttribute("aria-label", deleteLabel);
     }
   }
 
@@ -5864,6 +6867,8 @@ class AetherNoiseCard extends HTMLElement {
     const activeNature = getActiveNatureLayers(st);
     const natureLevels = getNormalizedNatureLevels(st);
     const tp = computeLiveTelemetryPreview(st);
+
+    this._syncPresetControls(st, locked);
 
     // 1. Header DSP Status Pill
     const statusPill = this.shadowRoot.querySelector('[data-role="status-pill"]');

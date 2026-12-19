@@ -55,6 +55,9 @@
   },
   "entity": {
     "select": {
+      "preset": {
+        "name": "Preset"
+      },
       "base_type": {
         "name": "Base type",
         "state": {
@@ -136,19 +139,15 @@
   "services": {
     "start": {
       "name": "Start sleep soundscape",
-      "description": "Wake the shared Aether Noise DSP station and start local LAN LIVE WAV streaming with smooth PCM fade-in.",
+      "description": "Apply a saved Aether Noise preset and start local LAN LIVE WAV streaming on the target speakers.",
       "fields": {
+        "preset": {
+          "name": "Preset",
+          "description": "Saved soundscape preset to play (defaults to Default when omitted)."
+        },
         "duration_minutes": {
           "name": "Sleep timer duration",
-          "description": "Minutes until automatic fade-out begins (0 for all-night playback, or 15 to 720 minutes)."
-        },
-        "fade_in_seconds": {
-          "name": "Fade-in duration",
-          "description": "Cosine S-curve PCM fade-in duration in seconds (2 to 15)."
-        },
-        "watchdog_mode": {
-          "name": "Watchdog mode",
-          "description": "Strict (voice-stop friendly) or Aggressive (always recover until stopped)."
+          "description": "Minutes until automatic fade-out begins (0 for forever until stopped, or 15 to 720 minutes)."
         }
       }
     },

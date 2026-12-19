@@ -19,6 +19,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.service import async_set_service_schema
 from homeassistant.helpers.storage import STORAGE_DIR, Store
 from homeassistant.util import dt as dt_util
 
@@ -46,8 +47,12 @@ from .const import (
     DEFAULT_FAN_MIX,
     DEFAULT_GLOBAL_SETTINGS,
     DEFAULT_NATURE_LEVELS,
+    DEFAULT_PRESET_ID,
+    DEFAULT_PRESET_NAME,
+    DEFAULT_PRESET_SETTINGS,
     DEFAULT_STATION_SETTINGS,
     DEFAULT_STOP_FADE_SECONDS,
+    DOMAIN,
     EXPORT_BITRATE_OPTIONS,
     EXPORT_DEFAULT_BITRATE_KBPS,
     EXPORT_DEFAULT_DURATION_SECONDS,
@@ -63,6 +68,8 @@ from .const import (
     MAX_FREQUENCY_LEVEL,
     MAX_MAX_SUBSCRIBERS,
     MAX_NATURE_MIX,
+    MAX_PRESET_NAME_LENGTH,
+    MAX_PRESETS,
     MAX_PREVIEW_CACHE_ENTRIES,
     MAX_TELEMETRY_DRIFT,
     MAX_WARMTH,
@@ -78,13 +85,16 @@ from .const import (
     MIN_WATCHDOG_RETRIES,
     NATURE_LAYER_OPTIONS,
     NatureLayer,
+    PRESET_MIXER_KEYS,
     PREVIEW_DURATION_SECONDS,
     PREVIEW_SIGN_EXPIRATION_SECONDS,
+    SERVICE_START,
     SLEEP_FREQUENCY_OPTIONS,
     STORAGE_KEY,
     STORAGE_VERSION,
     StationStatus,
     WATCHDOG_MODE_OPTIONS,
+    build_start_ui_description,
 )
 from .engine import (
     SoundscapeParams,
@@ -97,6 +107,7 @@ from .telemetry import TelemetrySnapshot, async_snapshot_telemetry, compute_dail
 from .watchdog import SpeakerWatchdogManager
 
 SAFE_ID_RE = re.compile(r"[^a-zA-Z0-9_:-]+")
+PRESET_SLUG_RE = re.compile(r"[^a-z0-9]+")
 
 
 def _now_ms() -> int:
@@ -106,6 +117,31 @@ def _now_ms() -> int:
 def _sanitize_slot_id(raw: Any, fallback: str = "default") -> str:
     cleaned = SAFE_ID_RE.sub("_", str(raw or "").strip())[:80]
     return cleaned if cleaned else fallback
+
+
+def _clean_preset_name(raw_name: Any) -> str:
+    """Validate and normalize a user-supplied preset display name."""
+    cleaned = " ".join(str(raw_name or "").strip().split())
+    if not cleaned:
+        raise ValueError("Preset name cannot be empty.")
+    if len(cleaned) > MAX_PRESET_NAME_LENGTH:
+        raise ValueError(
+            f"Preset name must be {MAX_PRESET_NAME_LENGTH} characters or fewer."
+        )
+    return cleaned
+
+
+def _generate_preset_id(name: str, existing_ids: set[str]) -> str:
+    """Create a deterministic collision-free preset ID from a display name."""
+    slug = PRESET_SLUG_RE.sub("_", name.strip().lower()).strip("_")[:36] or "custom"
+    base_id = f"preset_{slug}"
+    if base_id not in existing_ids and base_id != DEFAULT_PRESET_ID:
+        return base_id
+    for _ in range(16):
+        cand = f"{base_id}_{secrets.token_hex(2)}"
+        if cand not in existing_ids and cand != DEFAULT_PRESET_ID:
+            return cand
+    return f"preset_{secrets.token_hex(6)}"
 
 
 def _normalize_station_settings(
@@ -276,6 +312,108 @@ def _normalize_station_settings(
     return out
 
 
+def _extract_preset_mixer_settings(
+    raw: dict[str, Any] | None,
+    *,
+    explicit_updates: set[str] | None = None,
+) -> dict[str, Any]:
+    """Extract normalized 4-section soundscape mixer fields for a preset."""
+    normalized = _normalize_station_settings(raw, explicit_updates=explicit_updates)
+    return {key: copy.deepcopy(normalized[key]) for key in PRESET_MIXER_KEYS}
+
+
+def _build_default_preset_entry() -> dict[str, Any]:
+    """Build the immutable, undeletable factory Default preset entry."""
+    return {
+        "id": DEFAULT_PRESET_ID,
+        "name": DEFAULT_PRESET_NAME,
+        "builtin": True,
+        "updated_at": 0,
+        "settings": _extract_preset_mixer_settings(DEFAULT_PRESET_SETTINGS),
+    }
+
+
+def _preset_mixer_matches(
+    mixer_a: dict[str, Any] | None,
+    mixer_b: dict[str, Any] | None,
+) -> bool:
+    """Return True when two mixer dictionaries represent the same active 4-section soundscape."""
+    a = _extract_preset_mixer_settings(mixer_a)
+    b = _extract_preset_mixer_settings(mixer_b)
+
+    if a[CONF_BASE_TYPE] != b[CONF_BASE_TYPE]:
+        return False
+    if a[CONF_BASE_TYPE] != BaseType.NONE.value:
+        if abs(float(a[CONF_WARMTH]) - float(b[CONF_WARMTH])) > 0.05:
+            return False
+    if a[CONF_BASE_TYPE] == BaseType.NOISE_FAN_BLEND.value:
+        if abs(float(a[CONF_FAN_MIX]) - float(b[CONF_FAN_MIX])) > 0.05:
+            return False
+
+    a_layers = list(a[CONF_NATURE_LAYERS])
+    b_layers = list(b[CONF_NATURE_LAYERS])
+    if sorted(a_layers) != sorted(b_layers):
+        return False
+    for layer_key in a_layers:
+        a_lvl = float(a[CONF_NATURE_LEVELS].get(layer_key, 0.0))
+        b_lvl = float(b[CONF_NATURE_LEVELS].get(layer_key, 0.0))
+        if abs(a_lvl - b_lvl) > 0.05:
+            return False
+
+    if a[CONF_SLEEP_FREQUENCY] != b[CONF_SLEEP_FREQUENCY]:
+        return False
+    if a[CONF_SLEEP_FREQUENCY] != "off":
+        if abs(float(a[CONF_FREQUENCY_LEVEL]) - float(b[CONF_FREQUENCY_LEVEL])) > 0.05:
+            return False
+
+    if abs(float(a[CONF_TELEMETRY_DRIFT]) - float(b[CONF_TELEMETRY_DRIFT])) > 0.05:
+        return False
+    return True
+
+
+def _normalize_presets_list(raw_list: Any) -> list[dict[str, Any]]:
+    """Normalize persisted presets, guaranteeing the read-only factory Default preset first."""
+    default_entry = _build_default_preset_entry()
+    presets: list[dict[str, Any]] = [default_entry]
+    seen_ids: set[str] = {DEFAULT_PRESET_ID}
+    seen_names: set[str] = {DEFAULT_PRESET_NAME.lower()}
+
+    if not isinstance(raw_list, list):
+        return presets
+
+    for item in raw_list:
+        if not isinstance(item, dict):
+            continue
+        if len(presets) >= MAX_PRESETS:
+            break
+        raw_id = _sanitize_slot_id(item.get("id"), "")
+        if not raw_id or raw_id.lower() == DEFAULT_PRESET_ID or item.get("builtin") is True:
+            continue
+        try:
+            clean_name = _clean_preset_name(item.get("name"))
+        except ValueError:
+            continue
+        name_lower = clean_name.lower()
+        if name_lower in seen_names:
+            continue
+        preset_id = raw_id if raw_id not in seen_ids else _generate_preset_id(clean_name, seen_ids)
+        seen_ids.add(preset_id)
+        seen_names.add(name_lower)
+        raw_settings = item.get("settings")
+        presets.append(
+            {
+                "id": preset_id,
+                "name": clean_name,
+                "builtin": False,
+                "updated_at": int(item.get("updated_at") or _now_ms()),
+                "settings": _extract_preset_mixer_settings(
+                    raw_settings if isinstance(raw_settings, dict) else None
+                ),
+            }
+        )
+    return presets
+
+
 def _normalize_card_settings_map(raw_map: Any) -> dict[str, dict[str, Any]]:
     """Normalize bounded `card_settings` entries keyed by `<card_type>:<card_id>`."""
     if not isinstance(raw_map, dict):
@@ -359,6 +497,8 @@ class AetherNoiseStationCoordinator:
             "revision": 1,
             "global_settings": dict(DEFAULT_GLOBAL_SETTINGS),
             "station_settings": dict(DEFAULT_STATION_SETTINGS),
+            "presets": [_build_default_preset_entry()],
+            "active_preset_id": DEFAULT_PRESET_ID,
             "card_settings": {},
             "processed_ops": [],
         }
@@ -453,6 +593,62 @@ class AetherNoiseStationCoordinator:
         merged.update(self._data["station_settings"])
         return merged
 
+    @callback
+    def refresh_start_service_schema(self) -> None:
+        """Synchronize `aether_noise.start` preset dropdown options with saved presets."""
+        with suppress(Exception):
+            if self.hass.services.has_service(DOMAIN, SERVICE_START):
+                async_set_service_schema(
+                    self.hass,
+                    DOMAIN,
+                    SERVICE_START,
+                    build_start_ui_description(self.preset_names),
+                )
+
+    @property
+    def presets(self) -> list[dict[str, Any]]:
+        """Return a deep copy of all presets (undeletable factory Default always first)."""
+        raw = self._data.get("presets")
+        normalized = _normalize_presets_list(raw)
+        return copy.deepcopy(normalized)
+
+    @property
+    def preset_names(self) -> list[str]:
+        """Return ordered display names of all presets."""
+        return [str(item["name"]) for item in self.presets]
+
+    @property
+    def active_preset_id(self) -> str:
+        """Return the currently selected preset ID (falling back to `default`)."""
+        cand = str(self._data.get("active_preset_id") or DEFAULT_PRESET_ID).strip()
+        for item in self._data.get("presets") or []:
+            if isinstance(item, dict) and item.get("id") == cand:
+                return cand
+        return DEFAULT_PRESET_ID
+
+    def get_active_preset_entry(self) -> dict[str, Any]:
+        """Return the active preset dictionary (always valid, falling back to `Default`)."""
+        active_id = self.active_preset_id
+        for item in self.presets:
+            if item["id"] == active_id:
+                return item
+        return _build_default_preset_entry()
+
+    def resolve_preset(self, identifier: str | None) -> dict[str, Any] | None:
+        """Resolve a preset by exact ID, case-insensitive ID, or case-insensitive display name."""
+        query = str(identifier or "").strip()
+        if not query:
+            return None
+        q_lower = query.lower()
+        all_presets = self.presets
+        for item in all_presets:
+            if item["id"] == query:
+                return item
+        for item in all_presets:
+            if str(item["id"]).lower() == q_lower or str(item["name"]).lower() == q_lower:
+                return item
+        return None
+
     async def async_load(self) -> None:
         """Load persisted `.storage/aether_noise` settings once and compute initial preview snapshot."""
         if self._loaded:
@@ -475,6 +671,16 @@ class AetherNoiseStationCoordinator:
                 st_settings = _normalize_station_settings(
                     stored.get("station_settings")
                 )
+                presets = _normalize_presets_list(stored.get("presets"))
+                valid_preset_ids = {str(p["id"]) for p in presets}
+                raw_active_id = str(
+                    stored.get("active_preset_id") or DEFAULT_PRESET_ID
+                ).strip()
+                active_preset_id = (
+                    raw_active_id
+                    if raw_active_id in valid_preset_ids
+                    else DEFAULT_PRESET_ID
+                )
                 card_settings = _normalize_card_settings_map(
                     stored.get("card_settings")
                 )
@@ -489,14 +695,20 @@ class AetherNoiseStationCoordinator:
                     "revision": int(stored.get("revision") or 1),
                     "global_settings": g_settings,
                     "station_settings": st_settings,
+                    "presets": presets,
+                    "active_preset_id": active_preset_id,
                     "card_settings": card_settings,
                     "processed_ops": list(self._processed_ops),
                 }
+            else:
+                self._data["presets"] = [_build_default_preset_entry()]
+                self._data["active_preset_id"] = DEFAULT_PRESET_ID
             if self.entry is not None:
                 self.attach_entry(self.entry)
             await self.exporter.async_initialize()
             self._loaded = True
 
+        self.refresh_start_service_schema()
         await self.async_refresh_telemetry_preview()
 
     async def _async_wake_telemetry_params(self) -> SoundscapeParams:
@@ -613,22 +825,273 @@ class AetherNoiseStationCoordinator:
         }
         return ephemeral_mixer, params
 
+    async def async_select_preset(self, identifier: str) -> dict[str, Any]:
+        """Select a saved preset by ID or display name and apply its 4-section mixer settings."""
+        await self.async_load()
+        resolved = self.resolve_preset(identifier)
+        if resolved is None:
+            raise KeyError(f"Unknown preset '{identifier}'.")
+
+        async with self._lock:
+            merged = copy.deepcopy(self._data["station_settings"])
+            preset_settings = _extract_preset_mixer_settings(resolved.get("settings"))
+            merged.update(preset_settings)
+            self._data["station_settings"] = _normalize_station_settings(
+                merged,
+                explicit_updates=set(preset_settings.keys()),
+            )
+            self._data["active_preset_id"] = str(resolved["id"])
+            self._data["revision"] = int(self._data["revision"]) + 1
+            await self._store.async_save(self._data)
+
+        self._ephemeral_mixer = None
+        self._ephemeral_params = None
+        snap = await self.async_refresh_telemetry_preview()
+        if self.broadcaster.is_broadcasting:
+            self.broadcaster.update_params(snap.effective_params)
+        self._notify_subscribers()
+        return self.get_active_preset_entry()
+
+    async def async_save_preset(
+        self,
+        *,
+        name: str | None = None,
+        preset_id: str | None = None,
+        settings_override: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Create a new custom preset or overwrite an existing custom preset (Default is read-only)."""
+        await self.async_load()
+        target_id = str(preset_id or "").strip()
+        schema_changed = False
+        saved_entry: dict[str, Any] | None = None
+        mixer_patched = False
+
+        async with self._lock:
+            presets = _normalize_presets_list(self._data.get("presets"))
+            merged_station = copy.deepcopy(self._data["station_settings"])
+            explicit_keys: set[str] = set()
+            if isinstance(settings_override, dict):
+                filtered_override = {
+                    k: v
+                    for k, v in settings_override.items()
+                    if k in PRESET_MIXER_KEYS
+                }
+                if filtered_override:
+                    merged_station.update(filtered_override)
+                    explicit_keys.update(filtered_override.keys())
+                    mixer_patched = True
+
+            normalized_station = _normalize_station_settings(
+                merged_station,
+                explicit_updates=explicit_keys if explicit_keys else None,
+            )
+            self._data["station_settings"] = normalized_station
+            mixer_snapshot = _extract_preset_mixer_settings(normalized_station)
+
+            if target_id:
+                if target_id.lower() == DEFAULT_PRESET_ID:
+                    raise ValueError(
+                        "The Default preset is read-only; save as a new preset instead."
+                    )
+                found: dict[str, Any] | None = None
+                for item in presets:
+                    if item["id"] == target_id:
+                        found = item
+                        break
+                if found is None:
+                    raise KeyError(f"Preset '{target_id}' not found.")
+                if found.get("builtin"):
+                    raise ValueError(
+                        "The Default preset is read-only; save as a new preset instead."
+                    )
+
+                if name is not None and str(name).strip():
+                    clean_name = _clean_preset_name(name)
+                    if clean_name.lower() == DEFAULT_PRESET_NAME.lower():
+                        raise ValueError(
+                            f"'{DEFAULT_PRESET_NAME}' is reserved for the built-in preset."
+                        )
+                    for other in presets:
+                        if (
+                            other["id"] != target_id
+                            and str(other["name"]).lower() == clean_name.lower()
+                        ):
+                            raise ValueError(
+                                f"A preset named '{clean_name}' already exists."
+                            )
+                    if found["name"] != clean_name:
+                        found["name"] = clean_name
+                        schema_changed = True
+
+                found["settings"] = mixer_snapshot
+                found["updated_at"] = _now_ms()
+                self._data["presets"] = presets
+                self._data["active_preset_id"] = found["id"]
+                saved_entry = copy.deepcopy(found)
+            else:
+                clean_name = _clean_preset_name(name)
+                if clean_name.lower() == DEFAULT_PRESET_NAME.lower():
+                    raise ValueError(
+                        f"'{DEFAULT_PRESET_NAME}' is reserved for the built-in preset."
+                    )
+                for existing in presets:
+                    if str(existing["name"]).lower() == clean_name.lower():
+                        raise ValueError(
+                            f"A preset named '{clean_name}' already exists."
+                        )
+                if len(presets) >= MAX_PRESETS:
+                    raise ValueError(
+                        f"Maximum of {MAX_PRESETS} presets reached; delete an unused preset first."
+                    )
+                existing_ids = {str(p["id"]) for p in presets}
+                new_id = _generate_preset_id(clean_name, existing_ids)
+                new_entry = {
+                    "id": new_id,
+                    "name": clean_name,
+                    "builtin": False,
+                    "updated_at": _now_ms(),
+                    "settings": mixer_snapshot,
+                }
+                presets.append(new_entry)
+                self._data["presets"] = presets
+                self._data["active_preset_id"] = new_id
+                saved_entry = copy.deepcopy(new_entry)
+                schema_changed = True
+
+            self._data["revision"] = int(self._data["revision"]) + 1
+            await self._store.async_save(self._data)
+
+        if mixer_patched:
+            self._ephemeral_mixer = None
+            self._ephemeral_params = None
+            snap = await self.async_refresh_telemetry_preview()
+            if self.broadcaster.is_broadcasting:
+                self.broadcaster.update_params(snap.effective_params)
+
+        if schema_changed:
+            self.refresh_start_service_schema()
+        self._notify_subscribers()
+        assert saved_entry is not None
+        return saved_entry
+
+    async def async_rename_preset(
+        self, preset_id: str, new_name: str
+    ) -> dict[str, Any]:
+        """Rename a custom preset (protecting the built-in Default preset)."""
+        await self.async_load()
+        target_id = str(preset_id or "").strip()
+        if not target_id or target_id.lower() == DEFAULT_PRESET_ID:
+            raise ValueError("The Default preset cannot be renamed.")
+        clean_name = _clean_preset_name(new_name)
+        if clean_name.lower() == DEFAULT_PRESET_NAME.lower():
+            raise ValueError(
+                f"'{DEFAULT_PRESET_NAME}' is reserved for the built-in preset."
+            )
+
+        updated_entry: dict[str, Any] | None = None
+        async with self._lock:
+            presets = _normalize_presets_list(self._data.get("presets"))
+            target_entry: dict[str, Any] | None = None
+            for item in presets:
+                if item["id"] == target_id:
+                    target_entry = item
+                elif str(item["name"]).lower() == clean_name.lower():
+                    raise ValueError(
+                        f"A preset named '{clean_name}' already exists."
+                    )
+            if target_entry is None:
+                raise KeyError(f"Preset '{target_id}' not found.")
+            if target_entry.get("builtin"):
+                raise ValueError("The Default preset cannot be renamed.")
+
+            target_entry["name"] = clean_name
+            target_entry["updated_at"] = _now_ms()
+            self._data["presets"] = presets
+            self._data["revision"] = int(self._data["revision"]) + 1
+            await self._store.async_save(self._data)
+            updated_entry = copy.deepcopy(target_entry)
+
+        self.refresh_start_service_schema()
+        self._notify_subscribers()
+        assert updated_entry is not None
+        return updated_entry
+
+    async def async_delete_preset(self, preset_id: str) -> str:
+        """Delete a custom preset (protecting Default and reverting to Default if active)."""
+        await self.async_load()
+        target_id = str(preset_id or "").strip()
+        if not target_id or target_id.lower() == DEFAULT_PRESET_ID:
+            raise ValueError("The Default preset cannot be deleted.")
+
+        reverted_to_default = False
+        async with self._lock:
+            presets = _normalize_presets_list(self._data.get("presets"))
+            remaining: list[dict[str, Any]] = []
+            deleted_found = False
+            for item in presets:
+                if item["id"] == target_id:
+                    if item.get("builtin"):
+                        raise ValueError("The Default preset cannot be deleted.")
+                    deleted_found = True
+                    continue
+                remaining.append(item)
+            if not deleted_found:
+                raise KeyError(f"Preset '{target_id}' not found.")
+
+            self._data["presets"] = remaining
+            if self._data.get("active_preset_id") == target_id:
+                self._data["active_preset_id"] = DEFAULT_PRESET_ID
+                default_mixer = _build_default_preset_entry()["settings"]
+                merged = copy.deepcopy(self._data["station_settings"])
+                merged.update(default_mixer)
+                self._data["station_settings"] = _normalize_station_settings(
+                    merged,
+                    explicit_updates=set(default_mixer.keys()),
+                )
+                reverted_to_default = True
+
+            self._data["revision"] = int(self._data["revision"]) + 1
+            await self._store.async_save(self._data)
+
+        if reverted_to_default:
+            self._ephemeral_mixer = None
+            self._ephemeral_params = None
+            snap = await self.async_refresh_telemetry_preview()
+            if self.broadcaster.is_broadcasting:
+                self.broadcaster.update_params(snap.effective_params)
+
+        self.refresh_start_service_schema()
+        self._notify_subscribers()
+        return target_id
+
     async def async_start_station(
         self,
         entity_ids: list[str],
         *,
+        preset: str | None = None,
         duration_minutes: int | None = None,
         fade_in_seconds: int | None = None,
         watchdog_mode: str | None = None,
     ) -> list[str]:
-        """Start streaming using saved station settings (clearing any active random override)."""
+        """Start streaming using a named/ID preset (or current saved station settings when omitted)."""
         await self.async_load()
         was_random = self.random_override_active
-        self._ephemeral_mixer = None
-        self._ephemeral_params = None
+
+        preset_applied = False
+        if preset is not None and str(preset).strip():
+            resolved = self.resolve_preset(str(preset).strip())
+            if resolved is None:
+                raise HomeAssistantError(
+                    f"Unknown Aether Noise preset '{str(preset).strip()}'."
+                )
+            await self.async_select_preset(resolved["id"])
+            preset_applied = True
+        else:
+            self._ephemeral_mixer = None
+            self._ephemeral_params = None
 
         params_override: SoundscapeParams | None = None
-        if was_random and self.broadcaster.is_broadcasting:
+        if self.broadcaster.is_broadcasting and (was_random or preset_applied):
             snap = await self.async_refresh_telemetry_preview()
             params_override = snap.effective_params
 
@@ -752,6 +1215,12 @@ class AetherNoiseStationCoordinator:
             else st
         )
 
+        presets = self.presets
+        active_preset = self.get_active_preset_entry()
+        active_preset_modified = not _preset_mixer_matches(
+            active_mixer, active_preset.get("settings")
+        )
+
         snap = self._last_snapshot
         today_seed = (
             snap.seed
@@ -787,6 +1256,10 @@ class AetherNoiseStationCoordinator:
             ),
             "is_broadcasting": is_bcast,
             "random_override_active": is_random,
+            "presets": presets,
+            "active_preset_id": active_preset["id"],
+            "active_preset_name": active_preset["name"],
+            "active_preset_modified": active_preset_modified,
             "base_type": active_mixer[CONF_BASE_TYPE],
             "warmth": active_mixer[CONF_WARMTH],
             "fan_mix": active_mixer.get(CONF_FAN_MIX, DEFAULT_FAN_MIX),
@@ -1012,6 +1485,56 @@ class AetherNoiseStationCoordinator:
         if admin_control_locked and not is_admin:
             raise Unauthorized
 
+        if action == "select_preset":
+            raw_identifier = payload.get("preset_id") or payload.get("preset")
+            if not isinstance(raw_identifier, str) or not raw_identifier.strip():
+                raise ValueError("preset_id or preset name is required.")
+            selected = await self.async_select_preset(raw_identifier.strip())
+            meta["preset"] = selected
+            async with self._lock:
+                self._record_op_locked(op_id)
+            return self.get_state_for_user(user_id), meta
+
+        if action == "save_preset":
+            raw_pid = payload.get("preset_id")
+            raw_name = payload.get("name")
+            raw_settings = payload.get("settings")
+            saved = await self.async_save_preset(
+                name=str(raw_name) if raw_name is not None else None,
+                preset_id=str(raw_pid).strip() if raw_pid else None,
+                settings_override=(
+                    dict(raw_settings) if isinstance(raw_settings, dict) else None
+                ),
+            )
+            meta["preset"] = saved
+            async with self._lock:
+                self._record_op_locked(op_id)
+            return self.get_state_for_user(user_id), meta
+
+        if action == "rename_preset":
+            raw_pid = str(payload.get("preset_id") or "").strip()
+            raw_name = payload.get("name")
+            if not raw_pid:
+                raise ValueError("preset_id is required.")
+            renamed = await self.async_rename_preset(
+                raw_pid,
+                str(raw_name) if raw_name is not None else "",
+            )
+            meta["preset"] = renamed
+            async with self._lock:
+                self._record_op_locked(op_id)
+            return self.get_state_for_user(user_id), meta
+
+        if action == "delete_preset":
+            raw_pid = str(payload.get("preset_id") or "").strip()
+            if not raw_pid:
+                raise ValueError("preset_id is required.")
+            deleted_id = await self.async_delete_preset(raw_pid)
+            meta["deleted_preset_id"] = deleted_id
+            async with self._lock:
+                self._record_op_locked(op_id)
+            return self.get_state_for_user(user_id), meta
+
         if action == "update_mixer":
             allowed_keys = {
                 CONF_BASE_TYPE,
@@ -1073,30 +1596,50 @@ class AetherNoiseStationCoordinator:
                 raw_targets = [raw_targets]
             if not isinstance(raw_targets, list):
                 raise ValueError("entity_ids must be a list of media_player entity IDs")
-            start_fn = (
-                self.async_start_random
-                if action == "random_speakers"
-                else self.async_start_station
-            )
             try:
-                started = await start_fn(
-                    [str(x) for x in raw_targets],
-                    duration_minutes=(
-                        int(payload["duration_minutes"])
-                        if payload.get("duration_minutes") is not None
-                        else None
-                    ),
-                    fade_in_seconds=(
-                        int(payload["fade_in_seconds"])
-                        if payload.get("fade_in_seconds") is not None
-                        else None
-                    ),
-                    watchdog_mode=(
-                        str(payload["watchdog_mode"])
-                        if payload.get("watchdog_mode")
-                        else None
-                    ),
-                )
+                if action == "random_speakers":
+                    started = await self.async_start_random(
+                        [str(x) for x in raw_targets],
+                        duration_minutes=(
+                            int(payload["duration_minutes"])
+                            if payload.get("duration_minutes") is not None
+                            else None
+                        ),
+                        fade_in_seconds=(
+                            int(payload["fade_in_seconds"])
+                            if payload.get("fade_in_seconds") is not None
+                            else None
+                        ),
+                        watchdog_mode=(
+                            str(payload["watchdog_mode"])
+                            if payload.get("watchdog_mode")
+                            else None
+                        ),
+                    )
+                else:
+                    started = await self.async_start_station(
+                        [str(x) for x in raw_targets],
+                        preset=(
+                            str(payload["preset"]).strip()
+                            if payload.get("preset")
+                            else None
+                        ),
+                        duration_minutes=(
+                            int(payload["duration_minutes"])
+                            if payload.get("duration_minutes") is not None
+                            else None
+                        ),
+                        fade_in_seconds=(
+                            int(payload["fade_in_seconds"])
+                            if payload.get("fade_in_seconds") is not None
+                            else None
+                        ),
+                        watchdog_mode=(
+                            str(payload["watchdog_mode"])
+                            if payload.get("watchdog_mode")
+                            else None
+                        ),
+                    )
             except HomeAssistantError as err:
                 raise ValueError(str(err)) from err
             meta["started"] = started
