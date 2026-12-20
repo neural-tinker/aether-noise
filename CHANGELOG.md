@@ -13,6 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Streamlined `aether_noise.start` Action (`__init__.py`, `storage.py`, `strings.json`, `translations/en.json`):** Updated `aether_noise.start` to accept target `media_player` entity/device/area, a dynamically synced `preset` selector (defaulting to `"Default"`), and optional `duration_minutes` (`0` = forever / until stopped).
 - **Home Assistant Modal & Dialog UI Standard (`MODAL-*`) (`aether-noise.js`):** Upgraded the slider/watchdog info modal, clickable `%` manual-entry modal, and Save/Rename Preset form modal to Shadow-DOM Top-Layer `<dialog class="ha-modal">` with `.showModal()`, full-screen mobile Companion App sheets below `600px`, single-anchor top headers (`[mdi:close | Title]` and `[mdi:close | Title | mdi:check]`), zero sticky footers, and native HA theme tokens.
 
+### Fixed
+- **GitHub Pages Interactive Demo Preview Audio (`docs/sandbox-harness.js`):** Upgraded the static sandbox offline preview synthesizer to `44.1 kHz` 16-bit dual-mono (`L = R`) `8.0 s` equal-power loop-crossfaded PCM with RMS-normalized Paul Kellet colored noise, box-fan blade turbulence, multi-scale rain droplets, ocean surf sweeps, rolling thunder, dual-formant wind gusts, monaural sleep tones, and a bounded Blob URL ring buffer so browser previews play at full audible fidelity (`~-13 dBFS` RMS).
+
 ## [1.0.5] - 2026-12-19
 
 ### Added

@@ -2380,98 +2380,425 @@ class FakePythonIntegrationBackend {
     };
   }
 
-  _buildOfflinePreviewWavUrl(st) {
+  _buildOfflinePreviewWavUrl(st, opts = {}) {
     if (typeof Blob === "undefined" || typeof URL === "undefined" || typeof URL.createObjectURL !== "function") {
       return "";
     }
     try {
-      if (this._lastPreviewBlobUrl && typeof URL.revokeObjectURL === "function") {
-        try {
-          URL.revokeObjectURL(this._lastPreviewBlobUrl);
-        } catch (_) {}
-      }
-      const sampleRate = 11025;
-      const durationSec = 3;
-      const numSamples = sampleRate * durationSec;
-      const pcm = new Float32Array(numSamples);
-      const eff = st?.effective_params || st || {};
-      const warmth = Math.max(0, Math.min(100, Number(eff.warmth ?? 65))) / 100;
-      const fanMix = Math.max(0, Math.min(100, Number(eff.fan_mix ?? 50))) / 100;
-      const baseType = String(eff.base_type || "colored_noise");
-      const effLevels = eff.nature_levels || {};
-      const oceanLvl = Math.max(0, Math.min(100, Number(effLevels.ocean ?? 0))) / 100;
-      const rainLvl = Math.max(0, Math.min(100, Number(effLevels.rain ?? 0))) / 100;
-      const thunderLvl = Math.max(0, Math.min(100, Number(effLevels.thunder ?? 0))) / 100;
-      const windLvl = Math.max(0, Math.min(100, Number(effLevels.wind ?? 0))) / 100;
-      const maxNature = Math.max(oceanLvl, rainLvl, thunderLvl, windLvl);
-      const rmsDenom = Math.sqrt(oceanLvl * oceanLvl + rainLvl * rainLvl + thunderLvl * thunderLvl + windLvl * windLvl) || 1;
-      const rmsScale = maxNature > 0 ? maxNature / rmsDenom : 0;
-      const sleepFreq = String(eff.sleep_frequency || "off");
-      const freqLevel = Math.max(0, Math.min(25, Number(eff.frequency_level ?? 15))) / 100;
+      const forExport = Boolean(opts && opts.forExport);
+      const sampleRate = 44100;
+      const numChannels = 2; // Dual-mono (L = R identical mono-safe signal) for universal browser/OS sink routing
+      const loopSec = 8.0;
+      const xfadeSec = 0.6;
+      const loopSamples = Math.round(sampleRate * loopSec);
+      const xfadeSamples = Math.round(sampleRate * xfadeSec);
+      const totalSamples = loopSamples + xfadeSamples;
+      const twoPi = 2 * Math.PI;
+      const halfPi = 0.5 * Math.PI;
 
-      // Deterministic PRNG seeded from daily_seed
-      let s = (Number(eff.seed || st?.daily_seed || 905573830) >>> 0) || 1337;
-      const rand = () => {
-        s = (Math.imul(s, 1664525) + 1013904223) >>> 0;
-        return (s / 4294967296) * 2 - 1;
+      const eff = st?.effective_params || st || {};
+      const warmth = Math.max(0, Math.min(100, Number(eff.warmth ?? st?.warmth ?? 65))) / 100;
+      const fanMix = Math.max(0, Math.min(100, Number(eff.fan_mix ?? st?.fan_mix ?? 50))) / 100;
+      const rawBase = String(eff.base_type || st?.base_type || "colored_noise");
+      const baseType = rawBase === "noise_fan" ? "noise_fan_blend" : rawBase;
+
+      const activeLayerList = Array.isArray(eff.nature_layers)
+        ? eff.nature_layers
+        : Array.isArray(st?.nature_layers)
+          ? st.nature_layers
+          : eff.nature_layer && eff.nature_layer !== "none"
+            ? [eff.nature_layer]
+            : [];
+      const activeSet = new Set(activeLayerList);
+      const rawLevels = eff.nature_levels || st?.nature_levels || {};
+      const getNaturePct = (key) => {
+        if (activeLayerList.length > 0 && !activeSet.has(key)) return 0;
+        if (activeLayerList.length === 0 && (eff.nature_layer === "none" || st?.nature_layer === "none")) return 0;
+        return Math.max(0, Math.min(100, Number(rawLevels[key] ?? 0)));
+      };
+      const naturePcts = {
+        ocean: getNaturePct("ocean"),
+        rain: getNaturePct("rain"),
+        thunder: getNaturePct("thunder"),
+        wind: getNaturePct("wind"),
       };
 
-      const lpCoeff = 0.04 + (1 - warmth) * 0.24;
-      let lp = 0;
-      let lp2 = 0;
-      let subLp = 0;
-      const fanHz = 58 + (1 - warmth) * 14;
-      const droneHz = sleepFreq === "delta" ? 110 : sleepFreq === "theta" ? 136 : 124;
-      const beatHz = sleepFreq === "delta" ? 2.5 : sleepFreq === "theta" ? 5.5 : sleepFreq === "auto_fade_ramp" ? 4.0 : 0.6;
+      const sleepFreq = String(eff.sleep_frequency || st?.sleep_frequency || "off");
+      const freqPct = Math.max(0, Math.min(25, Number(eff.frequency_level ?? st?.frequency_level ?? 15)));
 
-      for (let i = 0; i < numSamples; i++) {
-        const t = i / sampleRate;
-        const w = rand();
-        lp += lpCoeff * (w - lp);
-        lp2 += (lpCoeff * 0.6) * (lp - lp2);
-        subLp += 0.015 * (lp2 - subLp);
-        let sample = baseType === "none" ? 0 : lp2 * 1.45;
-        if (baseType === "box_fan" || baseType === "noise_fan_blend" || baseType === "noise_fan") {
-          const fanWeight = baseType === "box_fan" ? 0.55 : 0.15 + fanMix * 0.45;
-          const hum = Math.sin(2 * Math.PI * fanHz * t) * 0.16 + Math.sin(2 * Math.PI * fanHz * 2 * t) * 0.06;
-          sample = sample * (1 - fanWeight * 0.35) + hum * fanWeight;
+      // Deterministic PRNG seeded from daily_seed
+      let rngState = ((Number(eff.seed || st?.daily_seed || 1663294877) >>> 0) ^ 0x9e3779b9) >>> 0 || 1337;
+      const randUniform = () => {
+        rngState = (Math.imul(rngState, 1664525) + 1013904223) >>> 0;
+        return rngState / 4294967296;
+      };
+      const randSigned = () => randUniform() * 2 - 1;
+
+      const normalizeRms = (buf, targetRms) => {
+        let sq = 0;
+        for (let i = 0; i < buf.length; i++) sq += buf[i] * buf[i];
+        const rms = Math.sqrt(sq / Math.max(1, buf.length));
+        if (rms > 1e-6) {
+          const scale = targetRms / rms;
+          for (let i = 0; i < buf.length; i++) buf[i] *= scale;
         }
-        if (maxNature > 0) {
-          let nat = 0;
-          if (oceanLvl > 0) {
-            const swell = 0.5 + 0.5 * Math.sin(2 * Math.PI * (t / durationSec));
-            nat += lp * (0.35 + 0.65 * swell) * oceanLvl;
-          }
-          if (rainLvl > 0) {
-            nat += (w * 0.35 + lp * 0.65) * 0.7 * rainLvl;
-          }
-          if (thunderLvl > 0) {
-            const env = Math.exp(-Math.pow((t - durationSec * 0.52) / 0.55, 2));
-            nat += subLp * 2.2 * (0.2 + 0.8 * env) * thunderLvl;
-          }
-          if (windLvl > 0) {
-            const gust = 0.4 + 0.6 * (0.5 + 0.5 * Math.sin(2 * Math.PI * (t / durationSec) + 0.9));
-            nat += lp2 * 1.15 * gust * windLvl;
-          }
-          nat *= rmsScale;
-          sample = baseType === "none" ? nat * Math.sqrt(maxNature) : sample * (1 - maxNature * 0.45) + nat * 0.85;
+        return buf;
+      };
+
+      // Paul Kellet 6-pole 44.1 kHz pink filter blended continuously across White -> Pink -> Brown
+      const makeColoredStream = (warmth01, targetRms = 0.20, lowCutHz = 32, highCutHz = 10500) => {
+        const out = new Float32Array(totalSamples);
+        let b0 = 0;
+        let b1 = 0;
+        let b2 = 0;
+        let b3 = 0;
+        let b4 = 0;
+        let b5 = 0;
+        let b6 = 0;
+        let brown = 0;
+        let hpState = 0;
+        let lpState = 0;
+        const hpAlpha = 1 - Math.exp((-twoPi * lowCutHz) / sampleRate);
+        const lpAlpha = 1 - Math.exp((-twoPi * highCutHz) / sampleRate);
+        const usePinkToBrown = warmth01 > 0.5;
+        const blendK = usePinkToBrown ? (warmth01 - 0.5) * 2 : warmth01 * 2;
+        const gA = Math.cos(blendK * halfPi);
+        const gB = Math.sin(blendK * halfPi);
+
+        for (let i = -1024; i < totalSamples; i++) {
+          const w = randSigned();
+          b0 = 0.99886 * b0 + w * 0.0555179;
+          b1 = 0.99332 * b1 + w * 0.0750759;
+          b2 = 0.96900 * b2 + w * 0.1538520;
+          b3 = 0.86650 * b3 + w * 0.3104856;
+          b4 = 0.55000 * b4 + w * 0.5329522;
+          b5 = -0.7616 * b5 - w * 0.0168980;
+          const pink = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362) * 0.11;
+          b6 = w * 0.115926;
+
+          brown = 0.988 * brown + (w * 0.25 + pink * 0.75) * 0.14;
+          const warmBrown = brown + pink * 0.16;
+
+          const raw = usePinkToBrown ? pink * gA + warmBrown * gB : w * 0.35 * gA + pink * gB;
+          hpState += hpAlpha * (raw - hpState);
+          const hp = raw - hpState;
+          lpState += lpAlpha * (hp - lpState);
+          if (i >= 0) out[i] = lpState;
         }
-        if (sleepFreq !== "off" && freqLevel > 0) {
-          const env = 0.5 + 0.5 * Math.sin(2 * Math.PI * beatHz * t);
-          sample += Math.sin(2 * Math.PI * droneHz * t) * freqLevel * 0.35 * (0.65 + 0.35 * env);
+        return normalizeRms(out, targetRms);
+      };
+
+      const renderBoxFan = () => {
+        const fanCutHz = 4600 - 2100 * warmth;
+        const airflow = makeColoredStream(Math.min(1, 0.32 + warmth * 0.58), 0.195, 38, fanCutHz);
+        const rawFanHz = Number(eff.fan_fundamental_hz ?? 62) - 2.5 * (warmth - 0.5);
+        const fanHz = Math.max(48, Math.round(rawFanHz * loopSec) / loopSec);
+        const bladeHz = Math.round(16.5 * loopSec) / loopSec;
+        const flutterHz = 1 / loopSec;
+        const overtone = 1.15 - 0.45 * warmth;
+        const c1 = 0.60 + 0.14 * warmth;
+        const c2 = 0.26 * overtone;
+        const c3 = 0.12 * overtone;
+        const wFan = (twoPi * fanHz) / sampleRate;
+        const wBlade = (twoPi * bladeHz) / sampleRate;
+        const wFlut = (twoPi * flutterHz) / sampleRate;
+        for (let i = 0; i < totalSamples; i++) {
+          const flutter = Math.sin(wFlut * i);
+          const bladeMod = 0.91 + 0.09 * Math.sin(wBlade * i + 0.25 * flutter);
+          const p = wFan * i + 0.18 * flutter;
+          const tonal =
+            (c1 * Math.sin(p) + c2 * Math.sin(2 * p + 0.4) + c3 * Math.sin(3 * p + 1.1)) *
+            (0.96 + 0.04 * flutter);
+          airflow[i] = airflow[i] * 0.88 * bladeMod + tonal * 0.068;
         }
-        pcm[i] = Math.tanh(sample * 0.65) * 0.42;
+        return normalizeRms(airflow, 0.20);
+      };
+
+      const hasBase = baseType !== "none";
+      let baseBuf = null;
+      if (hasBase) {
+        if (baseType === "colored_noise") {
+          baseBuf = makeColoredStream(warmth, 0.20, 30, 9800);
+        } else if (baseType === "box_fan") {
+          baseBuf = renderBoxFan();
+        } else {
+          const cNoise = makeColoredStream(warmth, 0.20, 30, 9800);
+          const bFan = renderBoxFan();
+          const gN = Math.cos(fanMix * halfPi);
+          const gF = Math.sin(fanMix * halfPi);
+          baseBuf = new Float32Array(totalSamples);
+          for (let i = 0; i < totalSamples; i++) baseBuf[i] = cNoise[i] * gN + bFan[i] * gF;
+        }
       }
 
-      // 120ms equal-power loop crossfade at boundaries for seamless looping
-      const fadeSamples = Math.min(Math.floor(sampleRate * 0.12), Math.floor(numSamples / 4));
-      for (let i = 0; i < fadeSamples; i++) {
-        const k = i / fadeSamples;
-        const idxEnd = numSamples - fadeSamples + i;
-        pcm[i] = pcm[i] * k + pcm[idxEnd] * (1 - k);
+      const renderSingleNature = (source, pct) => {
+        const normI = Math.max(0, Math.min(1, pct / 100));
+        if (source === "ocean") {
+          const srcNoise = makeColoredStream(0.38, 0.28, 38, 7200);
+          const out = new Float32Array(totalSamples);
+          let lp1 = 0;
+          let lp2 = 0;
+          let lowBodyLp = 0;
+          const lowAlpha = 1 - Math.exp((-twoPi * 165) / sampleRate);
+          let a = 0.1;
+          let foamGain = 0.3;
+          let swellGain = 0.2;
+          for (let i = 0; i < totalSamples; i++) {
+            if ((i & 63) === 0) {
+              const t = i / sampleRate;
+              const p1 = twoPi * (t / loopSec);
+              const setAmp = 0.80 + 0.20 * (0.5 + 0.5 * Math.sin(p1 + 0.7));
+              const skewed = p1 + (0.42 + 0.24 * normI) * Math.sin(p1) + 0.18 * Math.sin(2 * p1);
+              const wave = 0.5 + 0.5 * Math.sin(skewed);
+              const rising = 0.5 + 0.5 * Math.cos(p1);
+              const crestSurge = Math.pow(wave, 2.0 + 0.65 * normI) * (0.55 + 0.45 * rising) * setAmp;
+              const washTail = Math.pow(wave, 1.35) * setAmp;
+              const deepSwell = (0.10 + 0.90 * Math.pow(wave, 1.7)) * setAmp;
+              const cutoff = Math.min(
+                6800,
+                320 + (1500 + 2900 * normI) * crestSurge + (700 + 1100 * normI) * washTail
+              );
+              a = 1 - Math.exp((-twoPi * cutoff) / sampleRate);
+              foamGain = 0.14 + (0.72 + 0.58 * normI) * crestSurge + (0.34 + 0.28 * normI) * washTail;
+              swellGain = deepSwell * (0.45 + 0.35 * normI);
+            }
+            const x = srcNoise[i];
+            lp1 += a * (x - lp1);
+            lp2 += a * (lp1 - lp2);
+            lowBodyLp += lowAlpha * (x - lowBodyLp);
+            out[i] = lp2 * foamGain + lowBodyLp * swellGain;
+          }
+          return normalizeRms(out, 0.20 * (0.72 + 0.28 * normI));
+        }
+
+        if (source === "rain") {
+          const canopy = makeColoredStream(0.42, 0.15 * (0.55 + 0.45 * normI), 320, 5400);
+          const out = new Float32Array(totalSamples);
+          let showerEnv = 1.0;
+          for (let i = 0; i < totalSamples; i++) {
+            if ((i & 127) === 0) {
+              const t = i / sampleRate;
+              showerEnv =
+                0.92 +
+                0.14 * Math.sin(twoPi * (t / loopSec)) +
+                0.08 * Math.sin(twoPi * ((2 * t) / loopSec) + 1.1);
+            }
+            out[i] = canopy[i] * showerEnv;
+          }
+          const rateScale = 0.35 + 1.50 * Math.pow(normI, 1.08);
+          const nDrops = Math.round(90 * rateScale * (totalSamples / sampleRate));
+          for (let d = 0; d < nDrops; d++) {
+            const cls = randUniform();
+            const start = Math.floor(randUniform() * (totalSamples - 2000));
+            let f0;
+            let tau;
+            let durMs;
+            let amp;
+            if (cls < 0.34) {
+              f0 = 520 + randUniform() * 1020;
+              tau = 0.011 + randUniform() * 0.014;
+              durMs = 0.036;
+              amp = Math.pow(0.2 + 0.8 * randUniform(), 1.85) * (0.12 + 0.05 * normI);
+            } else if (cls < 0.70) {
+              f0 = 1350 + randUniform() * 2300;
+              tau = 0.0055 + randUniform() * 0.009;
+              durMs = 0.022;
+              amp = Math.pow(0.2 + 0.8 * randUniform(), 2.0) * (0.10 + 0.04 * normI);
+            } else {
+              f0 = 2600 + randUniform() * 3100;
+              tau = 0.003 + randUniform() * 0.004;
+              durMs = 0.011;
+              amp = Math.pow(0.22 + 0.78 * randUniform(), 2.05) * (0.075 + 0.03 * normI);
+            }
+            const dLen = Math.min(1900, Math.floor(durMs * sampleRate));
+            const attN = Math.max(12, Math.floor(0.0014 * sampleRate));
+            const decayMul = Math.exp(-1 / (tau * sampleRate));
+            const stepRad = (twoPi * f0) / sampleRate;
+            const cosStep = Math.cos(stepRad);
+            const sinStep = Math.sin(stepRad);
+            let cosP = 1.0;
+            let sinP = 0.0;
+            let env = 1.0;
+            let prevN = 0;
+            for (let k = 0; k < dLen; k++) {
+              const att = k < attN ? 0.5 - 0.5 * Math.cos((Math.PI * k) / attN) : 1.0;
+              const wn = randSigned();
+              const hiN = wn - 0.75 * prevN;
+              prevN = wn;
+              out[start + k] += (0.66 * sinP + 0.34 * hiN) * (att * env) * amp;
+              const nextCos = cosStep * cosP - sinStep * sinP;
+              sinP = sinStep * cosP + cosStep * sinP;
+              cosP = nextCos;
+              env *= decayMul;
+            }
+          }
+          return normalizeRms(out, 0.20 * (0.72 + 0.28 * normI));
+        }
+
+        if (source === "thunder") {
+          const stormRaw = makeColoredStream(0.88, 0.24, 34, 620);
+          const airBed = makeColoredStream(0.75, 0.085 + 0.045 * normI, 42, 950);
+          const out = new Float32Array(totalSamples);
+          let rLp1 = 0;
+          let rLp2 = 0;
+          let a = 0.02;
+          let env = 0;
+          const events =
+            normI > 0.42
+              ? [
+                  { start: 1.0, dur: 4.8, peak: 0.92 },
+                  { start: 5.2, dur: 3.1, peak: 0.58 },
+                ]
+              : [{ start: 1.3, dur: 5.2, peak: 0.86 }];
+          for (let i = 0; i < totalSamples; i++) {
+            if ((i & 63) === 0) {
+              const t = i / sampleRate;
+              env = 0;
+              let cutoff = 120;
+              for (let e = 0; e < events.length; e++) {
+                const ev = events[e];
+                if (t >= ev.start && t <= ev.start + ev.dur) {
+                  const pos = (t - ev.start) / ev.dur;
+                  const attFrac = 0.24 - 0.06 * normI;
+                  const att = pos < attFrac ? 0.5 - 0.5 * Math.cos((Math.PI * pos) / attFrac) : 1.0;
+                  const tail = pos > 0.74 ? 0.5 * (1 + Math.cos((Math.PI * (pos - 0.74)) / 0.26)) : 1.0;
+                  const decay = Math.exp(-1.95 * Math.max(0, pos - attFrac));
+                  const echo = 0.64 + 0.36 * Math.sin(twoPi * 2.15 * pos + 0.35);
+                  const eVal = att * decay * echo * tail * ev.peak;
+                  if (eVal > env) {
+                    env = eVal;
+                    const maxHz = 185 + 165 * normI;
+                    cutoff = maxHz - (maxHz - 88) * pos;
+                  }
+                }
+              }
+              a = 1 - Math.exp((-twoPi * cutoff) / sampleRate);
+            }
+            rLp1 += a * (stormRaw[i] - rLp1);
+            rLp2 += a * (rLp1 - rLp2);
+            out[i] = rLp2 * env * 2.1 + airBed[i];
+          }
+          return normalizeRms(out, 0.195 * (0.70 + 0.30 * normI));
+        }
+
+        if (source === "wind") {
+          const windRaw = makeColoredStream(0.48, 0.24, 45, 3200);
+          const out = new Float32Array(totalSamples);
+          let bp1 = 0;
+          let lp1 = 0;
+          let bp2 = 0;
+          let lp2 = 0;
+          let rushLp = 0;
+          const rushA = 1 - Math.exp((-twoPi * 180) / sampleRate);
+          const q1 = 0.42;
+          const q2 = 0.34;
+          let f1 = 0.03;
+          let f2 = 0.08;
+          let howlG = 0.4;
+          let whistleG = 0.1;
+          let rushG = 0.25;
+          for (let i = 0; i < totalSamples; i++) {
+            if ((i & 63) === 0) {
+              const t = i / sampleRate;
+              const p = twoPi * (t / loopSec);
+              const rawVel =
+                0.48 * (0.5 + 0.5 * Math.sin(p)) +
+                0.32 * (0.5 + 0.5 * Math.sin(2 * p + 0.8)) +
+                0.20 * (0.5 + 0.5 * Math.sin(3 * p + 1.9));
+              const vel = Math.pow(Math.max(0, Math.min(1, rawVel)), 1.4 + 0.25 * normI);
+              const fHowl = (160 + 35 * normI) + (225 + 520 * normI) * Math.pow(vel, 1.1);
+              const fWhistle = Math.min(1440, (420 + 95 * normI) + (260 + 640 * normI) * Math.pow(vel, 1.22));
+              f1 = Math.min(0.45, 2 * Math.sin((Math.PI * fHowl) / sampleRate));
+              f2 = Math.min(0.45, 2 * Math.sin((Math.PI * fWhistle) / sampleRate));
+              howlG = 0.22 + (0.78 + 0.55 * normI) * vel;
+              whistleG = 0.04 + (0.22 + 0.48 * normI) * Math.pow(vel, 1.5);
+              rushG = 0.18 + (0.45 + 0.38 * normI) * vel;
+            }
+            const x = windRaw[i];
+            lp1 += f1 * bp1;
+            const hp1 = x - lp1 - q1 * bp1;
+            bp1 += f1 * hp1;
+            lp2 += f2 * bp2;
+            const hp2 = x - lp2 - q2 * bp2;
+            bp2 += f2 * hp2;
+            rushLp += rushA * (x - rushLp);
+            out[i] = bp1 * howlG + bp2 * whistleG + rushLp * rushG;
+          }
+          return normalizeRms(out, 0.195 * (0.72 + 0.28 * normI));
+        }
+
+        return new Float32Array(totalSamples);
+      };
+
+      const weightedNatures = ["ocean", "rain", "thunder", "wind"]
+        .filter((k) => naturePcts[k] > 0.05)
+        .map((k) => [k, naturePcts[k]]);
+
+      let natureBus = null;
+      let effNmix = 0;
+      if (weightedNatures.length === 1) {
+        const [src, pct] = weightedNatures[0];
+        natureBus = renderSingleNature(src, pct);
+        effNmix = pct / 100;
+      } else if (weightedNatures.length > 1) {
+        natureBus = new Float32Array(totalSamples);
+        let sumSq = 0;
+        let maxW = 0;
+        for (const [src, pct] of weightedNatures) {
+          const w = pct / 100;
+          const sig = renderSingleNature(src, pct);
+          for (let i = 0; i < totalSamples; i++) natureBus[i] += sig[i] * w;
+          sumSq += w * w;
+          if (w > maxW) maxW = w;
+        }
+        const rmsNorm = Math.sqrt(Math.max(1e-9, sumSq));
+        for (let i = 0; i < totalSamples; i++) natureBus[i] /= rmsNorm;
+        effNmix = Math.min(1.0, maxW * (1 + 0.07 * Math.min(2, weightedNatures.length - 1)));
       }
 
-      const dataBytes = numSamples * 2;
+      const combined = new Float32Array(totalSamples);
+      const hasNature = Boolean(natureBus && effNmix > 1e-4);
+      if (hasBase && hasNature) {
+        const bGain = Math.cos(effNmix * halfPi);
+        const nGain = Math.sin(effNmix * halfPi);
+        for (let i = 0; i < totalSamples; i++) combined[i] = baseBuf[i] * bGain + natureBus[i] * nGain;
+      } else if (hasBase) {
+        combined.set(baseBuf);
+      } else if (hasNature) {
+        const nGain = Math.sqrt(effNmix);
+        for (let i = 0; i < totalSamples; i++) combined[i] = natureBus[i] * nGain;
+      }
+
+      if (sleepFreq !== "off" && freqPct > 0.05) {
+        const rawCarrier = Math.max(95, Math.min(165, Number(eff.carrier_hz ?? 124)));
+        const carrierHz = Math.round(rawCarrier * loopSec) / loopSec;
+        const fifthHz = Math.round(rawCarrier * 1.498 * loopSec) / loopSec;
+        const rawBeat =
+          sleepFreq === "delta" ? 2.5 : sleepFreq === "theta" ? 5.5 : sleepFreq === "auto_fade_ramp" ? 4.5 : 0;
+        const beatHz = rawBeat > 0 ? Math.round(rawBeat * loopSec) / loopSec : 0;
+        const gain = (freqPct / 100) * (sleepFreq === "warm_drone" ? 0.55 : 0.85);
+        const wCar = (twoPi * carrierHz) / sampleRate;
+        const wFif = (twoPi * fifthHz) / sampleRate;
+        const wBeat = (twoPi * beatHz) / sampleRate;
+        for (let i = 0; i < totalSamples; i++) {
+          const carrier = 0.84 * Math.sin(wCar * i) + 0.16 * Math.sin(wFif * i);
+          const pulse = sleepFreq === "warm_drone" ? 1.0 : 0.55 + 0.45 * Math.sin(wBeat * i);
+          combined[i] += carrier * pulse * gain;
+        }
+      }
+
+      // 0.6s equal-power cosine/sine loop-seam crossfade (tail -> head) for click-free looping
+      const body = combined.subarray(0, loopSamples);
+      const tail = combined.subarray(loopSamples, totalSamples);
+      for (let i = 0; i < xfadeSamples; i++) {
+        const theta = (i / xfadeSamples) * halfPi;
+        body[i] = body[i] * Math.sin(theta) + tail[i] * Math.cos(theta);
+      }
+
+      const drive = 1.15;
+      const limScale = 0.88 / Math.tanh(drive);
+      const bytesPerFrame = numChannels * 2;
+      const dataBytes = loopSamples * bytesPerFrame;
       const buffer = new ArrayBuffer(44 + dataBytes);
       const view = new DataView(buffer);
       const writeStr = (off, str) => {
@@ -2483,21 +2810,48 @@ class FakePythonIntegrationBackend {
       writeStr(12, "fmt ");
       view.setUint32(16, 16, true);
       view.setUint16(20, 1, true);
-      view.setUint16(22, 1, true);
+      view.setUint16(22, numChannels, true);
       view.setUint32(24, sampleRate, true);
-      view.setUint32(28, sampleRate * 2, true);
-      view.setUint16(32, 2, true);
+      view.setUint32(28, sampleRate * bytesPerFrame, true);
+      view.setUint16(32, bytesPerFrame, true);
       view.setUint16(34, 16, true);
       writeStr(36, "data");
       view.setUint32(40, dataBytes, true);
+
       let off = 44;
-      for (let i = 0; i < numSamples; i++, off += 2) {
-        const clamped = Math.max(-1, Math.min(1, pcm[i]));
-        view.setInt16(off, clamped < 0 ? clamped * 0x8000 : clamped * 0x7fff, true);
+      for (let i = 0; i < loopSamples; i++, off += 4) {
+        const rawSample = Number.isFinite(body[i]) ? body[i] : 0;
+        const clamped = Math.max(-0.98, Math.min(0.98, Math.tanh(rawSample * drive) * limScale));
+        const s16 = clamped < 0 ? (clamped * 0x8000) | 0 : (clamped * 0x7fff) | 0;
+        view.setInt16(off, s16, true);
+        view.setInt16(off + 2, s16, true);
       }
+
       const blob = new Blob([buffer], { type: "audio/wav" });
-      this._lastPreviewBlobUrl = URL.createObjectURL(blob);
-      return this._lastPreviewBlobUrl;
+      const blobUrl = URL.createObjectURL(blob);
+      if (forExport) {
+        if (this._exportBlobUrl && typeof URL.revokeObjectURL === "function") {
+          try {
+            URL.revokeObjectURL(this._exportBlobUrl);
+          } catch (_) {}
+        }
+        this._exportBlobUrl = blobUrl;
+      } else {
+        if (!Array.isArray(this._previewBlobUrls)) {
+          this._previewBlobUrls = [];
+        }
+        this._previewBlobUrls.push(blobUrl);
+        while (this._previewBlobUrls.length > 8) {
+          const staleUrl = this._previewBlobUrls.shift();
+          if (staleUrl && typeof URL.revokeObjectURL === "function") {
+            try {
+              URL.revokeObjectURL(staleUrl);
+            } catch (_) {}
+          }
+        }
+        this._lastPreviewBlobUrl = blobUrl;
+      }
+      return blobUrl;
     } catch (_) {
       return "";
     }
@@ -2960,7 +3314,7 @@ class FakePythonIntegrationBackend {
       if (!exp?.exists) {
         throw new Error("No saved offline MP3 export exists.");
       }
-      const blobUrl = this._buildOfflinePreviewWavUrl(this.state.station);
+      const blobUrl = this._buildOfflinePreviewWavUrl(this.state.station, { forExport: true });
       if (!blobUrl) {
         throw new Error("Offline sandbox download Blob unavailable.");
       }
