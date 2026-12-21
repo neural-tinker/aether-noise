@@ -4,7 +4,7 @@ All notable changes to **Aether Noise** (`aether-noise` / `custom_components/aet
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.6] - 2026-12-19
+## [1.0.6] - 2026-12-21
 
 ### Added
 - **Savable 4-Section Soundscape Presets (`storage.py`, `select.py`, `sensor.py`, `__init__.py`, `const.py`, `aether-noise.js`):** Added a built-in, read-only, undeletable **Default** preset pinned at index `0` plus up to `63` user-saved custom presets persisted in `.storage/aether_noise`, live `active_preset_modified` (`· Edited`) dirty tracking, the card **Preset Toolbar** (`Select`, `Overwrite`, `Save as New`, `Rename`, `Delete`), the `select.aether_noise_preset` entity, and WebSocket actions (`select_preset`, `save_preset`, `rename_preset`, `delete_preset`).
@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Home Assistant Modal & Dialog UI Standard (`MODAL-*`) (`aether-noise.js`):** Upgraded the slider/watchdog info modal, clickable `%` manual-entry modal, and Save/Rename Preset form modal to Shadow-DOM Top-Layer `<dialog class="ha-modal">` with `.showModal()`, full-screen mobile Companion App sheets below `600px`, single-anchor top headers (`[mdi:close | Title]` and `[mdi:close | Title | mdi:check]`), zero sticky footers, and native HA theme tokens.
 
 ### Fixed
+- **Live Script & Automation Preset-Picker Refresh (`storage.py`, `aether-noise.js`):** Fires `EVENT_SERVICE_REGISTERED` after updating `async_set_service_schema` on preset save, rename, and delete, and triggers `hass.connection._srv.refresh()` when saved preset names change so Home Assistant Script & Automation `aether_noise.start` preset dropdowns update immediately without a browser refresh or Companion App restart.
 - **GitHub Pages Interactive Demo Preview Audio (`docs/sandbox-harness.js`):** Upgraded the static sandbox offline preview synthesizer to `44.1 kHz` 16-bit dual-mono (`L = R`) `8.0 s` equal-power loop-crossfaded PCM with RMS-normalized Paul Kellet colored noise, box-fan blade turbulence, multi-scale rain droplets, ocean surf sweeps, rolling thunder, dual-formant wind gusts, monaural sleep tones, and a bounded Blob URL ring buffer so browser previews play at full audible fidelity (`~-13 dBFS` RMS).
 
 ## [1.0.5] - 2026-12-19

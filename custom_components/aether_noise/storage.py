@@ -16,6 +16,7 @@ from typing import Any
 
 from homeassistant.auth.models import User
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import ATTR_DOMAIN, ATTR_SERVICE, EVENT_SERVICE_REGISTERED
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError, Unauthorized
 from homeassistant.helpers.event import async_track_time_interval
@@ -594,7 +595,7 @@ class AetherNoiseStationCoordinator:
         return merged
 
     @callback
-    def refresh_start_service_schema(self) -> None:
+    def refresh_start_service_schema(self, *, notify_clients: bool = False) -> None:
         """Synchronize `aether_noise.start` preset dropdown options with saved presets."""
         with suppress(Exception):
             if self.hass.services.has_service(DOMAIN, SERVICE_START):
@@ -604,6 +605,11 @@ class AetherNoiseStationCoordinator:
                     SERVICE_START,
                     build_start_ui_description(self.preset_names),
                 )
+                if notify_clients:
+                    self.hass.bus.async_fire(
+                        EVENT_SERVICE_REGISTERED,
+                        {ATTR_DOMAIN: DOMAIN, ATTR_SERVICE: SERVICE_START},
+                    )
 
     @property
     def presets(self) -> list[dict[str, Any]]:
@@ -969,7 +975,7 @@ class AetherNoiseStationCoordinator:
                 self.broadcaster.update_params(snap.effective_params)
 
         if schema_changed:
-            self.refresh_start_service_schema()
+            self.refresh_start_service_schema(notify_clients=True)
         self._notify_subscribers()
         assert saved_entry is not None
         return saved_entry
@@ -1011,7 +1017,7 @@ class AetherNoiseStationCoordinator:
             await self._store.async_save(self._data)
             updated_entry = copy.deepcopy(target_entry)
 
-        self.refresh_start_service_schema()
+        self.refresh_start_service_schema(notify_clients=True)
         self._notify_subscribers()
         assert updated_entry is not None
         return updated_entry
@@ -1060,7 +1066,7 @@ class AetherNoiseStationCoordinator:
             if self.broadcaster.is_broadcasting:
                 self.broadcaster.update_params(snap.effective_params)
 
-        self.refresh_start_service_schema()
+        self.refresh_start_service_schema(notify_clients=True)
         self._notify_subscribers()
         return target_id
 

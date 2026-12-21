@@ -1968,6 +1968,7 @@ class AetherNoiseCard extends HTMLElement {
     this._statusNoticeAutoBroadcast = false;
     this._lastShownStationError = "";
     this._lastMediaPlayerSig = "";
+    this._lastSyncedServicePresetsSig = undefined;
     this._holdTimer = null;
 
     this._rafId = null;
@@ -2675,6 +2676,29 @@ class AetherNoiseCard extends HTMLElement {
     st.active_preset_modified = !doesStationMatchPreset(st, active.settings);
   }
 
+  _syncHaServiceDescriptionsForPresets(presetsList, forceRefresh = false) {
+    const sig = normalizePresetsList(presetsList)
+      .map((p) => p.name)
+      .join("\u0000");
+    if (this._lastSyncedServicePresetsSig === undefined && !forceRefresh) {
+      this._lastSyncedServicePresetsSig = sig;
+      return;
+    }
+    if (!forceRefresh && sig === this._lastSyncedServicePresetsSig) {
+      return;
+    }
+    const prevSig = this._lastSyncedServicePresetsSig;
+    this._lastSyncedServicePresetsSig = sig;
+    const srvColl = this._hass?.connection?._srv;
+    if (srvColl && typeof srvColl.refresh === "function") {
+      Promise.resolve(srvColl.refresh()).catch(() => {
+        if (this._lastSyncedServicePresetsSig === sig) {
+          this._lastSyncedServicePresetsSig = prevSig;
+        }
+      });
+    }
+  }
+
   _applyBackendPayload(payload) {
     if (!payload || typeof payload !== "object") return;
     if (payload.global_settings && typeof payload.global_settings === "object") {
@@ -2759,6 +2783,7 @@ class AetherNoiseCard extends HTMLElement {
 
       this._station = nextStation;
       this._backendHydrated = true;
+      this._syncHaServiceDescriptionsForPresets(nextStation.presets);
 
       const errText =
         typeof nextStation.last_error === "string" ? nextStation.last_error.trim() : "";
@@ -3054,6 +3079,9 @@ class AetherNoiseCard extends HTMLElement {
 
     try {
       if (this._hass && typeof this._hass.callWS === "function") {
+        if (this._lastSyncedServicePresetsSig === undefined) {
+          this._syncHaServiceDescriptionsForPresets(this._station?.presets);
+        }
         const res = await this._hass.callWS({
           type: `${INTEGRATION_DOMAIN}/mutate`,
           action: "delete_preset",
@@ -3062,6 +3090,8 @@ class AetherNoiseCard extends HTMLElement {
         });
         if (res?.state) {
           this._applyBackendPayload(res.state);
+        } else {
+          this._syncHaServiceDescriptionsForPresets(this._station?.presets, true);
         }
       } else {
         const def = buildDefaultPresetObject();
@@ -6023,6 +6053,9 @@ class AetherNoiseCard extends HTMLElement {
 
     try {
       if (this._hass && typeof this._hass.callWS === "function") {
+        if (this._lastSyncedServicePresetsSig === undefined) {
+          this._syncHaServiceDescriptionsForPresets(presets);
+        }
         const res = await this._hass.callWS({
           type: `${INTEGRATION_DOMAIN}/mutate`,
           action: mode === "rename" ? "rename_preset" : "save_preset",
@@ -6034,6 +6067,8 @@ class AetherNoiseCard extends HTMLElement {
         });
         if (res?.state) {
           this._applyBackendPayload(res.state);
+        } else {
+          this._syncHaServiceDescriptionsForPresets(this._station?.presets, true);
         }
       } else if (mode === "rename") {
         this._station.presets = presets.map((p) =>
