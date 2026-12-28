@@ -139,7 +139,7 @@ data:
 ## Uninstalling
 
 1. Remove any `custom:aether-noise` cards from your dashboards.
-2. Go to **Settings → Devices & Services → Aether Noise → ⋮ → Delete** (automatically cleans up the Lovelace Dashboard Resource, `<config>/.storage/aether_noise`, and `<config>/.storage/aether_noise_media/`).
+2. Go to **Settings → Devices & Services → Aether Noise → ⋮ → Delete** (automatically cleans up the Lovelace Dashboard Resource, `<config>/.storage/aether_noise`, and `<config>/.storage/aether_noise_exports/`).
 3. Remove **Aether Noise** in HACS / Marketplace (or delete `<config>/custom_components/aether_noise/`) and restart Home Assistant.
 
 ---
