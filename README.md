@@ -1,9 +1,9 @@
 # Aether Noise
 
-[![HACS Custom](https://img.shields.io/badge/HACS-Pending%20Approval%20(Custom%20Repo)-f59e0b.svg?style=flat-square)](https://www.hacs.xyz/)
+[![HACS Default](https://img.shields.io/badge/HACS-Integration-41BDF5.svg?style=flat-square)](https://www.hacs.xyz/)
 [![Live Sandbox](https://img.shields.io/badge/Live%20Sandbox-GitHub%20Pages-0ea5e9.svg?style=flat-square)](https://neural-tinker.github.io/aether-noise/)
 [![Zero Helpers](https://img.shields.io/badge/Home%20Assistant-Zero%20Helpers-18BCF2.svg?style=flat-square)](https://www.home-assistant.io/)
-[![Version](https://img.shields.io/badge/version-v1.0.6-10b981.svg?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-v1.0.7-10b981.svg?style=flat-square)](./CHANGELOG.md)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg?style=flat-square)](./LICENSE)
 
 Procedural sleep soundscape station with savable presets, 4-trace visualizer, dynamic multi-sound mixer, browser preview, offline 1h MP3 export, and multi-room LIVE WAV fan-out.
@@ -16,22 +16,19 @@ Procedural sleep soundscape station with savable presets, 4-trace visualizer, dy
 
 ## Installation
 
-### Option 1: Manual Installation
-
-1. Copy `custom_components/aether_noise/` from the [latest release](https://github.com/neural-tinker/aether-noise/releases/latest) into `<config>/custom_components/aether_noise/`.
-2. **Restart Home Assistant**.
-3. Complete the **Important — Add the Integration** step below.
-
-### Option 2: HACS / Home Assistant Marketplace — Custom Repository *(Pending Default Catalog Approval)*
-
-> **Note:** Built-in catalog search in HACS / Home Assistant Marketplace is currently **pending [`hacs/default`](https://github.com/hacs/default) review**. Until merged into the default catalog, add this repository as a Custom Repository:
+### Option 1: HACS / Home Assistant Marketplace (Recommended)
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=neural-tinker&repository=aether-noise&category=integration)
 
 1. Open **HACS** (or **Settings → Marketplace** on Home Assistant `2026.11+`).
-2. Open **⋮ (top right) → Custom repositories**, paste `https://github.com/neural-tinker/aether-noise`, select category **Integration**, and click **Add**.
-3. Select **Aether Noise**, click **Download**, and **restart Home Assistant**.
-4. Complete the **Important — Add the Integration** step below.
+2. Search for **Aether Noise**, click **Download**, and **restart Home Assistant**.
+3. Complete the **Important — Add the Integration** step below.
+
+### Option 2: Manual Installation
+
+1. Copy `custom_components/aether_noise/` from the [latest release](https://github.com/neural-tinker/aether-noise/releases/latest) into `<config>/custom_components/aether_noise/`.
+2. **Restart Home Assistant**.
+3. Complete the **Important — Add the Integration** step below.
 
 #### <span style="color: #dc2626;">🔴 Important — Required Final Step: Add the Integration!</span>
 
@@ -39,7 +36,7 @@ Procedural sleep soundscape station with savable presets, 4-trace visualizer, dy
 
 > [!CAUTION]
 > **Downloading via HACS or copying files into `custom_components/` only places the files on disk—the custom card will NOT appear until you add the integration!**
-> After restarting Home Assistant, go to **Settings → Devices & Services → + Add Integration**, search for **Aether Noise**, and click **Submit** (or click the button below). Adding the integration starts the backend and automatically registers `/aether_noise_static/aether-noise.js?v=1.0.6` in Lovelace Dashboard Resources.
+> After restarting Home Assistant, go to **Settings → Devices & Services → + Add Integration**, search for **Aether Noise**, and click **Submit** (or click the button below). Adding the integration starts the backend and automatically registers `/aether_noise_static/aether-noise.js?v=1.0.7` in Lovelace Dashboard Resources.
 
 [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=aether_noise)
 
@@ -80,7 +77,7 @@ card_height: 680
 | :--- | :--- | :--- | :--- |
 | `card_id` | `string` | Auto-generated | Unique card instance ID used for per-card UI settings (`localStorage` / `frontend/set_user_data`). |
 | `admin_lock` | `boolean` | `true` | Top-of-drawer Admin Lock (visible only to HA Admins); locks Card Settings in the Live Settings Drawer to Administrators and hides the Settings Gear for non-admins. |
-| `admin_control_only` | `boolean` | `false` | Visible only to HA Admins; restricts View-Mode station mixer, preset management, offline MP3 generation/deletion, and speaker stream controls to Administrators. |
+| `admin_control_only` | `boolean` | `false` | Card UI setting (visible only to HA Admins in Card Settings); locks interactive View-Mode mixer, preset, offline MP3, and speaker controls inside this card (and `aether_noise/mutate` card WebSocket commands when toggled in Card Settings) to Administrators, while `aether_noise.*` Home Assistant services, scripts/automations, and station entities remain unrestricted. |
 | `title` | `string` | `"Aether Noise"` | Header title displayed on the card. |
 | `show_header` | `boolean` | `true` | Show or hide the card title and inline DSP status header bar. |
 | `haptics` | `boolean` | `true` | Enable native Home Assistant Companion App haptic feedback (`window` `haptic` events). |

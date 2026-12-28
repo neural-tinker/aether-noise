@@ -620,13 +620,19 @@ class OfflineExportManager:
             meta["size_bytes"] = size_now
             return mp3_file, meta
 
+    async def async_get_valid_mp3_file(self) -> tuple[Path, dict[str, Any]] | None:
+        """Validate on-disk `export.mp3` inside the executor and return `(mp3_path, metadata)`."""
+        resolved = await self.hass.async_add_executor_job(self.get_valid_mp3_file)
+        if resolved is None and self._saved_meta is not None and not self._is_generating:
+            self._saved_meta = None
+            self._notify_now()
+        return resolved
+
     def get_status_payload(self, active_mixer: dict[str, Any]) -> dict[str, Any]:
         """Build JSON-serializable `offline_export` status for WebSocket, entities, and UI."""
         current_hash, current_label, _ = compute_settings_hash_and_label(active_mixer)
-        meta = self._saved_meta
-        exists = meta is not None and self.mp3_path.is_file()
-        if not exists:
-            meta = None
+        meta = dict(self._saved_meta) if isinstance(self._saved_meta, dict) else None
+        exists = meta is not None
 
         saved_hash = str(meta.get("settings_hash") or "") if meta else ""
         matches_current = bool(exists and saved_hash and saved_hash == current_hash)
@@ -710,7 +716,10 @@ class OfflineExportManager:
                 raise HomeAssistantError(
                     "An offline MP3 export is already being generated."
                 )
-            ffmpeg_bin = resolve_ffmpeg_binary(self.hass)
+            ffmpeg_bin = await self.hass.async_add_executor_job(
+                resolve_ffmpeg_binary,
+                self.hass,
+            )
             cancel_ev = threading.Event()
             self._active_cancel = cancel_ev
             self._is_generating = True
@@ -723,6 +732,11 @@ class OfflineExportManager:
 
             loop = self.hass.loop
             fut: asyncio.Future[dict[str, Any]] = loop.create_future()
+            fut.add_done_callback(
+                lambda done_fut: done_fut.exception()
+                if not done_fut.cancelled()
+                else None
+            )
             self._active_future = fut
 
             def _progress_hook(pct: float, rendered_sec: float) -> None:

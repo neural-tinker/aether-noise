@@ -114,11 +114,14 @@ class SharedBroadcastManager:
         )
 
         self._cond = threading.Condition()
+        self._wake_lock = threading.Lock()
         self._stop_event = threading.Event()
         self._producer_paused = False
 
         self._worker_thread: threading.Thread | None = None
         self._engine: AetherNoiseEngine | None = None
+        self._pending_engine_params: SoundscapeParams | None = None
+        self._param_generation: int = 0
         self._params = SoundscapeParams()
         self._ring: np.ndarray | None = None
         self._lifeboat: np.ndarray | None = None
@@ -211,31 +214,51 @@ class SharedBroadcastManager:
         sub.lifeboat_pos = pos
         return out
 
-    def _wake_locked(self, params: SoundscapeParams) -> None:
-        """Allocate shared ring buffer, build 4 s lifeboat, prime burst, and start thread."""
-        self._params = SoundscapeParams(**params.to_dict())
-        self._engine = AetherNoiseEngine(self._params, include_monaural=False)
-        self._lifeboat = build_seamless_lifeboat(
-            self._params, duration_seconds=LIFEBOAT_DURATION_SECONDS
+    def _prepare_wake_buffers(
+        self, params: SoundscapeParams
+    ) -> tuple[SoundscapeParams, AetherNoiseEngine, np.ndarray, np.ndarray, np.ndarray]:
+        """Synthesize initial 4 s lifeboat and 6.5 s prime audio outside `self._cond`."""
+        wake_params = SoundscapeParams(**params.to_dict())
+        engine = AetherNoiseEngine(wake_params, include_monaural=False)
+        lifeboat = build_seamless_lifeboat(
+            wake_params, duration_seconds=LIFEBOAT_DURATION_SECONDS
         )
-        self._ring = np.zeros(self._capacity_samples, dtype=np.float32)
-        self._write_pos = 0
-        self._lifeboat_active = False
-        self._stop_event.clear()
-
+        ring = np.zeros(self._capacity_samples, dtype=np.float32)
         prime_samples = min(
             self._target_samples, int(round(INITIAL_PRIME_SECONDS * SAMPLE_RATE))
         )
-        initial_audio = self._engine.generate_chunk(prime_samples)
-        self._write_samples_locked(initial_audio)
+        initial_audio = engine.generate_chunk(prime_samples)
+        return wake_params, engine, lifeboat, ring, initial_audio
 
+    def _install_wake_buffers_locked(
+        self,
+        wake_params: SoundscapeParams,
+        engine: AetherNoiseEngine,
+        lifeboat: np.ndarray,
+        ring: np.ndarray,
+        initial_audio: np.ndarray,
+    ) -> None:
+        """Install pre-synthesized wake buffers and start the background producer thread."""
+        session_stop_event = threading.Event()
+        self._param_generation += 1
+        self._params = wake_params
+        self._pending_engine_params = None
+        self._engine = engine
+        self._lifeboat = lifeboat
+        self._ring = ring
+        self._write_pos = 0
+        self._lifeboat_active = False
+        self._stop_event = session_stop_event
+        self._write_samples_locked(initial_audio)
         self._is_broadcasting = True
-        self._worker_thread = threading.Thread(
+        worker = threading.Thread(
             target=self._producer_loop,
+            args=(session_stop_event,),
             name="aether_noise_dsp_producer",
             daemon=True,
         )
-        self._worker_thread.start()
+        self._worker_thread = worker
+        worker.start()
 
     def _sleep_locked(self) -> threading.Thread | None:
         """Signal worker thread to exit and release audio buffers (0% CPU, 0 MB RAM)."""
@@ -244,6 +267,7 @@ class SharedBroadcastManager:
         self._worker_thread = None
         self._is_broadcasting = False
         self._lifeboat_active = False
+        self._pending_engine_params = None
         self._engine = None
         self._ring = None
         self._lifeboat = None
@@ -251,11 +275,32 @@ class SharedBroadcastManager:
         self._cond.notify_all()
         return thread
 
-    def _producer_loop(self) -> None:
+    def _producer_loop(self, stop_event: threading.Event) -> None:
         """Background single-producer thread keeping 20-24 s pre-buffered ahead of readers."""
-        while not self._stop_event.is_set():
+        current_worker = threading.current_thread()
+        while not stop_event.is_set():
             with self._cond:
-                if self._stop_event.is_set() or not self._is_broadcasting:
+                if (
+                    stop_event.is_set()
+                    or not self._is_broadcasting
+                    or self._worker_thread is not current_worker
+                ):
+                    return
+                engine = self._engine
+                pending_params = self._pending_engine_params
+                self._pending_engine_params = None
+
+            if engine is None:
+                return
+            if pending_params is not None:
+                engine.update_params(pending_params)
+
+            with self._cond:
+                if (
+                    stop_event.is_set()
+                    or not self._is_broadcasting
+                    or self._worker_thread is not current_worker
+                ):
                     return
                 buffered = self._min_buffered_samples_locked()
                 if self._producer_paused or buffered >= self._target_samples:
@@ -266,16 +311,16 @@ class SharedBroadcastManager:
                         self._lifeboat_active = False
                     self._cond.wait(timeout=0.15)
                     continue
-                engine = self._engine
-
-            if engine is None:
-                return
 
             # Perform all numpy FFT/synthesis math outside the lock
             chunk = engine.generate_chunk(PRODUCER_CHUNK_SAMPLES)
 
             with self._cond:
-                if self._stop_event.is_set() or not self._is_broadcasting:
+                if (
+                    stop_event.is_set()
+                    or not self._is_broadcasting
+                    or self._worker_thread is not current_worker
+                ):
                     return
                 # Guard against overtaking the slowest subscriber's unread ring window
                 if self._subscribers:
@@ -299,21 +344,23 @@ class SharedBroadcastManager:
     def update_params(self, params: SoundscapeParams) -> None:
         """Live-update synthesis parameters on the active engine and rebuild lifeboat."""
         new_params = SoundscapeParams(**params.to_dict())
-        new_lifeboat: np.ndarray | None = None
         with self._cond:
+            self._param_generation += 1
+            gen = self._param_generation
             self._params = new_params
             active = self._is_broadcasting
-            engine = self._engine
+            if active:
+                self._pending_engine_params = new_params
             for sub in self._subscribers.values():
                 sub.monaural.set_carrier(new_params.carrier_hz)
+            self._cond.notify_all()
 
-        if active and engine is not None:
-            engine.update_params(new_params)
+        if active:
             new_lifeboat = build_seamless_lifeboat(
                 new_params, duration_seconds=LIFEBOAT_DURATION_SECONDS
             )
             with self._cond:
-                if self._is_broadcasting:
+                if self._is_broadcasting and self._param_generation == gen:
                     self._lifeboat = new_lifeboat
 
     def set_producer_paused(self, paused: bool) -> None:
@@ -351,37 +398,64 @@ class SharedBroadcastManager:
                 )
             ),
         )
-        with self._cond:
-            if not self._is_broadcasting:
-                self._wake_locked(params)
-            else:
-                self._params = SoundscapeParams(**params.to_dict())
-                if self._engine is not None:
-                    self._engine.update_params(self._params)
+        rebuild_params: SoundscapeParams | None = None
+        rebuild_gen: int | None = None
 
-            existing_id = self._entity_to_sub_id.get(entity_id)
-            if existing_id and existing_id in self._subscribers:
-                existing = self._subscribers[existing_id]
-                existing.fade_out_total_samples = None
-                existing.fade_out_progress_samples = 0
-                existing.fade_out_complete = False
-                return existing
+        with self._wake_lock:
+            with self._cond:
+                need_wake = not self._is_broadcasting
 
-            sub_id = uuid.uuid4().hex
-            token = secrets.token_urlsafe(24)
-            read_pos = self._choose_join_read_pos_locked()
-            cursor = SubscriberCursor(
-                subscriber_id=sub_id,
-                entity_id=entity_id,
-                stream_token=token,
-                read_pos=read_pos,
-                fade_in_total_samples=fade_samples,
-                monaural=MonauralOscillator(self._params.carrier_hz),
+            prepared = self._prepare_wake_buffers(params) if need_wake else None
+
+            with self._cond:
+                if not self._is_broadcasting:
+                    if prepared is None:
+                        prepared = self._prepare_wake_buffers(params)
+                    self._install_wake_buffers_locked(*prepared)
+                else:
+                    next_params = SoundscapeParams(**params.to_dict())
+                    if next_params.to_dict() != self._params.to_dict():
+                        self._param_generation += 1
+                        rebuild_gen = self._param_generation
+                        rebuild_params = next_params
+                        self._params = next_params
+                        self._pending_engine_params = next_params
+                        for sub in self._subscribers.values():
+                            sub.monaural.set_carrier(next_params.carrier_hz)
+
+                existing_id = self._entity_to_sub_id.get(entity_id)
+                if existing_id and existing_id in self._subscribers:
+                    existing = self._subscribers[existing_id]
+                    existing.fade_out_total_samples = None
+                    existing.fade_out_progress_samples = 0
+                    existing.fade_out_complete = False
+                    self._cond.notify_all()
+                    cursor = existing
+                else:
+                    sub_id = uuid.uuid4().hex
+                    token = secrets.token_urlsafe(24)
+                    read_pos = self._choose_join_read_pos_locked()
+                    cursor = SubscriberCursor(
+                        subscriber_id=sub_id,
+                        entity_id=entity_id,
+                        stream_token=token,
+                        read_pos=read_pos,
+                        fade_in_total_samples=fade_samples,
+                        monaural=MonauralOscillator(self._params.carrier_hz),
+                    )
+                    self._subscribers[sub_id] = cursor
+                    self._entity_to_sub_id[entity_id] = sub_id
+                    self._cond.notify_all()
+
+        if rebuild_params is not None and rebuild_gen is not None:
+            new_lifeboat = build_seamless_lifeboat(
+                rebuild_params, duration_seconds=LIFEBOAT_DURATION_SECONDS
             )
-            self._subscribers[sub_id] = cursor
-            self._entity_to_sub_id[entity_id] = sub_id
-            self._cond.notify_all()
-            return cursor
+            with self._cond:
+                if self._is_broadcasting and self._param_generation == rebuild_gen:
+                    self._lifeboat = new_lifeboat
+
+        return cursor
 
     def rotate_reconnect_token(
         self, entity_id: str, *, fade_in_seconds: float = DEFAULT_FADE_IN_SECONDS
@@ -409,14 +483,15 @@ class SharedBroadcastManager:
     def unsubscribe_speaker(self, entity_id: str) -> None:
         """Revoke token, remove subscriber, and auto-sleep DSP engine if last speaker left."""
         thread_to_join: threading.Thread | None = None
-        with self._cond:
-            sub_id = self._entity_to_sub_id.pop(entity_id, None)
-            if sub_id:
-                sub = self._subscribers.pop(sub_id, None)
-                if sub is not None:
-                    sub.revoked = True
-            if not self._subscribers and self._is_broadcasting:
-                thread_to_join = self._sleep_locked()
+        with self._wake_lock:
+            with self._cond:
+                sub_id = self._entity_to_sub_id.pop(entity_id, None)
+                if sub_id:
+                    sub = self._subscribers.pop(sub_id, None)
+                    if sub is not None:
+                        sub.revoked = True
+                if not self._subscribers and self._is_broadcasting:
+                    thread_to_join = self._sleep_locked()
 
         if (
             thread_to_join is not None
@@ -428,13 +503,14 @@ class SharedBroadcastManager:
     def shutdown(self) -> None:
         """Stop all subscribers, terminate DSP worker thread, and free all RAM buffers."""
         thread_to_join: threading.Thread | None = None
-        with self._cond:
-            for sub in self._subscribers.values():
-                sub.revoked = True
-                sub.fade_out_complete = True
-            self._subscribers.clear()
-            self._entity_to_sub_id.clear()
-            thread_to_join = self._sleep_locked()
+        with self._wake_lock:
+            with self._cond:
+                for sub in self._subscribers.values():
+                    sub.revoked = True
+                    sub.fade_out_complete = True
+                self._subscribers.clear()
+                self._entity_to_sub_id.clear()
+                thread_to_join = self._sleep_locked()
 
         if (
             thread_to_join is not None

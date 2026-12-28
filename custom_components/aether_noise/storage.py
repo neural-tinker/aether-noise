@@ -831,6 +831,10 @@ class AetherNoiseStationCoordinator:
         }
         return ephemeral_mixer, params
 
+    async def _async_update_broadcaster_params(self, params: SoundscapeParams) -> None:
+        """Hot-update active broadcaster DSP parameters and rebuild lifeboat in the executor."""
+        await self.hass.async_add_executor_job(self.broadcaster.update_params, params)
+
     async def async_select_preset(self, identifier: str) -> dict[str, Any]:
         """Select a saved preset by ID or display name and apply its 4-section mixer settings."""
         await self.async_load()
@@ -854,7 +858,7 @@ class AetherNoiseStationCoordinator:
         self._ephemeral_params = None
         snap = await self.async_refresh_telemetry_preview()
         if self.broadcaster.is_broadcasting:
-            self.broadcaster.update_params(snap.effective_params)
+            await self._async_update_broadcaster_params(snap.effective_params)
         self._notify_subscribers()
         return self.get_active_preset_entry()
 
@@ -972,7 +976,7 @@ class AetherNoiseStationCoordinator:
             self._ephemeral_params = None
             snap = await self.async_refresh_telemetry_preview()
             if self.broadcaster.is_broadcasting:
-                self.broadcaster.update_params(snap.effective_params)
+                await self._async_update_broadcaster_params(snap.effective_params)
 
         if schema_changed:
             self.refresh_start_service_schema(notify_clients=True)
@@ -1064,7 +1068,7 @@ class AetherNoiseStationCoordinator:
             self._ephemeral_params = None
             snap = await self.async_refresh_telemetry_preview()
             if self.broadcaster.is_broadcasting:
-                self.broadcaster.update_params(snap.effective_params)
+                await self._async_update_broadcaster_params(snap.effective_params)
 
         self.refresh_start_service_schema(notify_clients=True)
         self._notify_subscribers()
@@ -1363,7 +1367,7 @@ class AetherNoiseStationCoordinator:
         self._ephemeral_params = None
         snap = await self.async_refresh_telemetry_preview()
         if self.broadcaster.is_broadcasting:
-            self.broadcaster.update_params(snap.effective_params)
+            await self._async_update_broadcaster_params(snap.effective_params)
         self._notify_subscribers()
         return self.get_station_status_payload()
 
@@ -1387,9 +1391,9 @@ class AetherNoiseStationCoordinator:
                     }
                 )
                 self._ephemeral_params = updated_random
-                self.broadcaster.update_params(updated_random)
+                await self._async_update_broadcaster_params(updated_random)
             else:
-                self.broadcaster.update_params(snap.effective_params)
+                await self._async_update_broadcaster_params(snap.effective_params)
         self._notify_subscribers()
         return snap
 
@@ -1475,7 +1479,7 @@ class AetherNoiseStationCoordinator:
             return self.get_state_for_user(user_id), {"revision": self._data["revision"]}
 
         if action == "get_export_download_url":
-            valid_export = self.exporter.get_valid_mp3_file()
+            valid_export = await self.exporter.async_get_valid_mp3_file()
             if valid_export is None:
                 raise KeyError("No saved offline MP3 export exists.")
             _mp3_path, exp_meta = valid_export

@@ -398,7 +398,7 @@ class AetherNoiseExportView(HomeAssistantView):
     name = "api:aether_noise:export"
     requires_auth = True
 
-    def _resolve_export_file(self, request: web.Request):
+    async def _async_resolve_export_file(self, request: web.Request):
         hass: HomeAssistant = request.app[KEY_HASS]
         domain_data = hass.data.get(DOMAIN)
         if not isinstance(domain_data, dict):
@@ -408,11 +408,11 @@ class AetherNoiseExportView(HomeAssistantView):
         )
         if coordinator is None:
             return hass, None
-        return hass, coordinator.exporter.get_valid_mp3_file()
+        return hass, await coordinator.exporter.async_get_valid_mp3_file()
 
     async def head(self, request: web.Request) -> web.Response:
         """Answer preflight HEAD probes with exact MP3 Content-Length and private headers."""
-        _hass, resolved = self._resolve_export_file(request)
+        _hass, resolved = await self._async_resolve_export_file(request)
         if resolved is None:
             return web.Response(status=404, text="No saved offline MP3 export found")
         _mp3_path, meta = resolved
@@ -427,7 +427,7 @@ class AetherNoiseExportView(HomeAssistantView):
 
     async def get(self, request: web.Request) -> web.StreamResponse:
         """Stream full 200 OK or 206 Partial Content MP3 bytes for browser/Companion App download."""
-        hass, resolved = self._resolve_export_file(request)
+        hass, resolved = await self._async_resolve_export_file(request)
         if resolved is None:
             return web.Response(status=404, text="No saved offline MP3 export found")
 

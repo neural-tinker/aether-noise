@@ -4,6 +4,14 @@ All notable changes to **Aether Noise** (`aether-noise` / `custom_components/aet
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.7] - 2026-12-28
+
+### Fixed
+- **Executor-Offloaded DSP Synthesis & Thread Teardown (`broadcast.py`, `storage.py`, `__init__.py`):** Offloaded `6.5 s` wake prime synthesis, `4.0 s` lifeboat loop synthesis, live `update_params` lifeboat rebuilds, and `thread.join(timeout=2.0)` teardowns to Home Assistant's executor (outside `self._cond`, with thread-safe `_pending_engine_params` producer handoff and generation-guarded lifeboat commits) so the event loop never blocks during DSP wake, live mixer updates, or stop.
+- **Zero Event-Loop Disk I/O for Offline Exports (`export.py`, `http_view.py`):** Kept `get_status_payload()` strictly in-memory without blocking `is_file()` checks on the event loop, and moved MP3 file validation (`async_get_valid_mp3_file`) and `ffmpeg` binary discovery (`resolve_ffmpeg_binary`) onto Home Assistant's executor.
+- **Guaranteed Pre-Mute Speaker Volume Restoration (`watchdog.py`):** Latches each speaker's pre-mute volume once before the first silent-chime `0.0` mute (never overwriting it across recovery retries) and restores it reliably on every exit path (ramp completion, `max_retries` disarm, mid-recovery stop/cancellation, and shutdown).
+- **Admin Control Lock Reset & Live Sync (`aether-noise.js`):** Resetting card settings to defaults as a Home Assistant Admin now also resets shared `admin_lock` and `admin_control_only` global settings via `aether_noise/mutate` (`update_global_settings`) and syncs local lock state immediately.
+
 ## [1.0.6] - 2026-12-21
 
 ### Added

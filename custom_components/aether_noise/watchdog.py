@@ -8,6 +8,7 @@ from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import timedelta
+from functools import partial
 import ipaddress
 import logging
 import math
@@ -268,6 +269,8 @@ class ManagedSubscriber:
     watchdog_mode: str
     duration_minutes: int | None
     last_known_volume: float | None = None
+    pre_mute_volume: float | None = None
+    volume_muted_for_recovery: bool = False
     state: str = SubscriberState.STARTING.value
     reconnect_count: int = 0
     consecutive_failures: int = 0
@@ -407,7 +410,7 @@ class SpeakerWatchdogManager:
 
     async def _async_set_speaker_volume(
         self, entity_id: str, volume_level: float
-    ) -> None:
+    ) -> bool:
         """Safely invoke `media_player.volume_set` without crashing if unsupported."""
         clamped = round(clamp_float(volume_level, 0.0, 1.0), 3)
         try:
@@ -417,6 +420,7 @@ class SpeakerWatchdogManager:
                 {"entity_id": entity_id, "volume_level": clamped},
                 blocking=True,
             )
+            return True
         except Exception as err:
             _LOGGER.debug(
                 "Volume set skipped or unsupported on %s (level=%.2f): %s",
@@ -424,6 +428,20 @@ class SpeakerWatchdogManager:
                 clamped,
                 err,
             )
+            return False
+
+    async def _async_restore_pre_mute_volume(
+        self, managed: ManagedSubscriber, entity_id: str
+    ) -> None:
+        """Restore the speaker's pre-mute volume when exiting an unfinished recovery."""
+        if not managed.volume_muted_for_recovery:
+            return
+        target_vol = managed.pre_mute_volume
+        managed.volume_muted_for_recovery = False
+        managed.pre_mute_volume = None
+        if target_vol is not None and target_vol > 0.0:
+            managed.last_known_volume = target_vol
+            await self._async_set_speaker_volume(entity_id, target_vol)
 
     def _read_current_speaker_volume(self, entity_id: str) -> float | None:
         """Passively read a speaker's current `volume_level` attribute without modifying it."""
@@ -593,7 +611,10 @@ class SpeakerWatchdogManager:
             else:
                 if params_override is not None:
                     params = SoundscapeParams(**params_override.to_dict())
-                    self.broadcaster.update_params(params)
+                    await self.hass.async_add_executor_job(
+                        self.broadcaster.update_params,
+                        params,
+                    )
                 else:
                     params = self.broadcaster.effective_params
 
@@ -644,7 +665,11 @@ class SpeakerWatchdogManager:
                     cur_existing = self.broadcaster.get_subscriber_by_entity(entity_id)
                     http_alive = bool(cur_existing and cur_existing.stream_connected)
 
-                    if observed_vol is not None:
+                    if (
+                        observed_vol is not None
+                        and not existing.volume_muted_for_recovery
+                        and existing.state != SubscriberState.RECOVERING.value
+                    ):
                         existing.last_known_volume = observed_vol
                     existing.watchdog_mode = resolved_mode
                     existing.duration_minutes = resolved_duration
@@ -657,14 +682,35 @@ class SpeakerWatchdogManager:
                         continue
 
                     # Speaker was still idle/stuck during startup -> re-issue fresh LIVE stream
+                    if (
+                        existing.recovery_task is not None
+                        and existing.recovery_task is not asyncio.current_task()
+                    ):
+                        rec_task = existing.recovery_task
+                        existing.recovery_task = None
+                        if not rec_task.done():
+                            rec_task.cancel()
+                        await asyncio.gather(rec_task, return_exceptions=True)
+
+                    existing.pre_mute_volume = None
+                    existing.volume_muted_for_recovery = False
+                    post_restore_vol = self._read_current_speaker_volume(entity_id)
+                    if post_restore_vol is not None:
+                        existing.last_known_volume = post_restore_vol
+
                     rotated = self.broadcaster.rotate_reconnect_token(
                         entity_id, fade_in_seconds=resolved_fade_in
                     )
                     if rotated is not None:
+                        self._cancel_task(existing.drop_grace_task)
+                        existing.drop_grace_task = None
                         existing.stream_token = rotated.stream_token
                         existing.launching = True
                         existing.has_played = False
                         existing.stream_ever_connected = False
+                        existing.consecutive_failures = 0
+                        existing.saw_unavailable = False
+                        existing.abnormal_http_drop = False
                         existing.state = SubscriberState.STARTING.value
                         stream_url, base_url = await self._async_build_signed_stream_url(
                             rotated
@@ -678,10 +724,13 @@ class SpeakerWatchdogManager:
                         started.append(entity_id)
                         continue
 
-                cursor = self.broadcaster.subscribe_speaker(
-                    entity_id,
-                    params,
-                    fade_in_seconds=resolved_fade_in,
+                cursor = await self.hass.async_add_executor_job(
+                    partial(
+                        self.broadcaster.subscribe_speaker,
+                        entity_id,
+                        params,
+                        fade_in_seconds=resolved_fade_in,
+                    )
                 )
                 managed = ManagedSubscriber(
                     entity_id=entity_id,
@@ -779,7 +828,10 @@ class SpeakerWatchdogManager:
             new_state_obj = event.data.get("new_state")
             if new_state_obj is None:
                 return
-            if managed.state != SubscriberState.RECOVERING.value:
+            if (
+                managed.state != SubscriberState.RECOVERING.value
+                and not managed.volume_muted_for_recovery
+            ):
                 raw_vol = new_state_obj.attributes.get("volume_level")
                 if isinstance(raw_vol, (int, float)) and math.isfinite(float(raw_vol)):
                     managed.last_known_volume = clamp_float(float(raw_vol), 0.0, 1.0)
@@ -982,6 +1034,12 @@ class SpeakerWatchdogManager:
             return
         if managed.recovery_task is not None and not managed.recovery_task.done():
             return
+        if not managed.volume_muted_for_recovery and managed.pre_mute_volume is None:
+            current_vol = self._read_current_speaker_volume(entity_id)
+            if current_vol is not None:
+                managed.last_known_volume = current_vol
+            if managed.last_known_volume is not None:
+                managed.pre_mute_volume = managed.last_known_volume
         self._cancel_task(managed.startup_task)
         managed.startup_task = None
         managed.state = SubscriberState.RECOVERING.value
@@ -995,11 +1053,13 @@ class SpeakerWatchdogManager:
         self, entity_id: str, *, reason: str
     ) -> None:
         """Execute silent-volume Cast reconnect (0.0 vol -> play_media(LIVE) -> chime wait -> ramp)."""
+        managed_ref = self._subscribers.get(entity_id)
         try:
             while True:
                 managed = self._subscribers.get(entity_id)
                 if managed is None or managed.disarmed:
                     return
+                managed_ref = managed
 
                 cfg = self._config_getter()
                 max_retries = int(
@@ -1027,6 +1087,12 @@ class SpeakerWatchdogManager:
                         "watchdog_disarmed_max_retries",
                         f"retries={max_retries}, reason={reason}",
                     )
+                    if managed.volume_muted_for_recovery:
+                        await asyncio.shield(
+                            self.hass.async_create_task(
+                                self._async_restore_pre_mute_volume(managed, entity_id)
+                            )
+                        )
                     async with self._lock:
                         await self._async_cleanup_single_locked(
                             entity_id, call_media_stop=False
@@ -1043,20 +1109,30 @@ class SpeakerWatchdogManager:
                 managed = self._subscribers.get(entity_id)
                 if managed is None or managed.disarmed:
                     return
+                managed_ref = managed
 
                 cursor = self.broadcaster.rotate_reconnect_token(
                     entity_id, fade_in_seconds=managed.fade_in_seconds
                 )
                 if cursor is None:
                     return
+                self._cancel_task(managed.drop_grace_task)
+                managed.drop_grace_task = None
                 managed.stream_token = cursor.stream_token
                 managed.launching = True
                 managed.has_played = False
                 managed.stream_ever_connected = False
-                current_vol = self._read_current_speaker_volume(entity_id)
-                if current_vol is not None:
-                    managed.last_known_volume = current_vol
-                saved_volume = managed.last_known_volume
+                managed.saw_unavailable = False
+                managed.abnormal_http_drop = False
+                if (
+                    not managed.volume_muted_for_recovery
+                    and managed.pre_mute_volume is None
+                ):
+                    current_vol = self._read_current_speaker_volume(entity_id)
+                    if current_vol is not None:
+                        managed.last_known_volume = current_vol
+                    managed.pre_mute_volume = managed.last_known_volume
+                saved_volume = managed.pre_mute_volume
                 stream_url, base_url = await self._async_build_signed_stream_url(
                     cursor
                 )
@@ -1064,7 +1140,10 @@ class SpeakerWatchdogManager:
                 try:
                     # 1. If speaker exposes volume_level, mute to 0.0 BEFORE play_media to defeat Cast "bloop" chime
                     if saved_volume is not None and saved_volume > 0.0:
-                        await self._async_set_speaker_volume(entity_id, 0.0)
+                        was_muted = managed.volume_muted_for_recovery
+                        managed.volume_muted_for_recovery = True
+                        if not await self._async_set_speaker_volume(entity_id, 0.0):
+                            managed.volume_muted_for_recovery = was_muted
 
                     # 2. Launch LIVE local WAV stream
                     await self._async_play_live_stream(entity_id, stream_url)
@@ -1080,7 +1159,11 @@ class SpeakerWatchdogManager:
                     )
 
                     # 3. Wait past the ~2 s Cast connection chime window and restore speaker's own volume
-                    if saved_volume is not None and saved_volume > 0.0:
+                    if (
+                        managed.volume_muted_for_recovery
+                        and saved_volume is not None
+                        and saved_volume > 0.0
+                    ):
                         if self._chime_silence_seconds > 0.0:
                             await asyncio.sleep(self._chime_silence_seconds)
 
@@ -1094,9 +1177,13 @@ class SpeakerWatchdogManager:
                             frac = 0.5 - 0.5 * math.cos(
                                 math.pi * (step_idx / steps)
                             )
-                            await self._async_set_speaker_volume(
+                            step_ok = await self._async_set_speaker_volume(
                                 entity_id, saved_volume * frac
                             )
+                            if step_idx == steps and step_ok:
+                                managed.last_known_volume = saved_volume
+                                managed.volume_muted_for_recovery = False
+                                managed.pre_mute_volume = None
                             if step_delay > 0.0 and step_idx < steps:
                                 await asyncio.sleep(step_delay)
 
@@ -1147,6 +1234,16 @@ class SpeakerWatchdogManager:
                     )
         except asyncio.CancelledError:
             return
+        finally:
+            if managed_ref is not None:
+                if managed_ref.volume_muted_for_recovery:
+                    with suppress(Exception):
+                        await asyncio.shield(
+                            self.hass.async_create_task(
+                                self._async_restore_pre_mute_volume(managed_ref, entity_id)
+                            )
+                        )
+                managed_ref.pre_mute_volume = None
 
     async def _async_handle_clean_external_stop(self, entity_id: str) -> None:
         """Unsubscribe a speaker cleanly when stopped by voice in Strict mode."""
@@ -1174,6 +1271,8 @@ class SpeakerWatchdogManager:
         if not targets:
             return []
 
+        recovery_tasks_to_await: list[asyncio.Task[None]] = []
+        current = asyncio.current_task()
         for eid in targets:
             managed = self._subscribers.get(eid)
             if managed is None:
@@ -1181,10 +1280,24 @@ class SpeakerWatchdogManager:
             managed.disarmed = True
             managed.state = SubscriberState.FADING_OUT.value
             self._cancel_task(managed.timer_task)
-            self._cancel_task(managed.recovery_task)
+            managed.timer_task = None
+            if (
+                managed.recovery_task is not None
+                and managed.recovery_task is not current
+            ):
+                rec_task = managed.recovery_task
+                managed.recovery_task = None
+                if not rec_task.done():
+                    rec_task.cancel()
+                recovery_tasks_to_await.append(rec_task)
             self._cancel_task(managed.startup_task)
+            managed.startup_task = None
             self._cancel_task(managed.drop_grace_task)
+            managed.drop_grace_task = None
             self.broadcaster.begin_fade_out(eid, clamped_fade)
+
+        if recovery_tasks_to_await:
+            await asyncio.gather(*recovery_tasks_to_await, return_exceptions=True)
 
         self._emit_change()
 
@@ -1219,21 +1332,35 @@ class SpeakerWatchdogManager:
     ) -> None:
         """Detach listeners, cancel background tasks, stop media_player, and revoke stream token."""
         managed = self._subscribers.pop(entity_id, None)
+        rec_task_to_await: asyncio.Task[None] | None = None
         if managed is not None:
             managed.disarmed = True
             if managed.unsub_state_listener is not None:
                 with suppress(Exception):
                     managed.unsub_state_listener()
                 managed.unsub_state_listener = None
+            if (
+                managed.recovery_task is not None
+                and managed.recovery_task is not asyncio.current_task()
+            ):
+                rec_task_to_await = managed.recovery_task
+                managed.recovery_task = None
+                if not rec_task_to_await.done():
+                    rec_task_to_await.cancel()
             for task in (
                 managed.timer_task,
-                managed.recovery_task,
                 managed.startup_task,
                 managed.drop_grace_task,
             ):
                 self._cancel_task(task)
 
-        self.broadcaster.unsubscribe_speaker(entity_id)
+        if rec_task_to_await is not None:
+            await asyncio.gather(rec_task_to_await, return_exceptions=True)
+
+        await self.hass.async_add_executor_job(
+            self.broadcaster.unsubscribe_speaker,
+            entity_id,
+        )
 
         if call_media_stop:
             with suppress(Exception):
@@ -1273,4 +1400,4 @@ class SpeakerWatchdogManager:
             if tasks_to_await:
                 await asyncio.gather(*tasks_to_await, return_exceptions=True)
 
-            self.broadcaster.shutdown()
+            await self.hass.async_add_executor_job(self.broadcaster.shutdown)

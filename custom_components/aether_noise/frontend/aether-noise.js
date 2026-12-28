@@ -1,6 +1,6 @@
 /*!
  * Aether Noise (aether-noise)
- * @version 1.0.6
+ * @version 1.0.7
  * @author neural-tinker
  * @license MIT
  * Copyright (c) 2026 neural-tinker
@@ -10,7 +10,7 @@
 const CARD_TAG = "aether-noise";
 const EDITOR_TAG = `${CARD_TAG}-editor`;
 const CARD_TITLE = "Aether Noise";
-const CARD_VERSION = "1.0.6";
+const CARD_VERSION = "1.0.7";
 const CARD_DESCRIPTION =
   "Procedural sleep soundscape station with savable presets, 4-trace visualizer, dynamic multi-sound mixer, browser preview, offline 1h MP3 export, and multi-room LIVE WAV fan-out.";
 const CARD_PREFIX = "aether_noise";
@@ -53,7 +53,7 @@ const EDITOR_SCHEMA = Object.freeze([
   },
   {
     key: "admin_control_only",
-    label: "Admin Control Lock (Restrict Mixer to HA Admins)",
+    label: "Admin Control Lock (Restrict Card Controls to HA Admins)",
     type: "boolean",
     adminOnly: true,
   },
@@ -1863,6 +1863,21 @@ class AetherNoiseEditor extends HTMLElement {
     this._config = resetConfig;
     this._syncControlsFromConfig();
     this._syncAdminVisibility();
+    if (
+      this._hass?.user?.is_admin === true &&
+      typeof this._hass?.callWS === "function"
+    ) {
+      Promise.resolve(
+        this._hass.callWS({
+          type: `${INTEGRATION_DOMAIN}/mutate`,
+          action: "update_global_settings",
+          payload: {
+            admin_lock: Boolean(DEFAULT_CONFIG.admin_lock),
+            admin_control_only: Boolean(DEFAULT_CONFIG.admin_control_only),
+          },
+        })
+      ).catch(() => {});
+    }
     this._emitConfigChanged(resetConfig);
   }
 
@@ -7480,6 +7495,10 @@ class AetherNoiseCard extends HTMLElement {
         : currentlyLocked;
       if (isAdmin) {
         writeLocalAdminLock(cardId, nextLock, this._baseSig);
+        this._globalAdminLock = nextLock;
+        if (typeof updated.admin_control_only === "boolean") {
+          this._globalAdminOnly = updated.admin_control_only;
+        }
       }
       const allowedPatch = sanitizeOverrideForCaller(updated, isAdmin, nextLock);
       this._config = {

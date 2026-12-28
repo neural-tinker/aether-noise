@@ -396,7 +396,10 @@ async def _async_update_options(
     coordinator.attach_entry(entry)
     snap = await coordinator.async_refresh_telemetry_preview()
     if coordinator.broadcaster.is_broadcasting and not coordinator.random_override_active:
-        coordinator.broadcaster.update_params(snap.effective_params)
+        await hass.async_add_executor_job(
+            coordinator.broadcaster.update_params,
+            snap.effective_params,
+        )
     coordinator._notify_subscribers()
 
 
@@ -421,7 +424,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if not hass.data.get(_ROUTES_REGISTERED_KEY):
         frontend_dir = Path(__file__).parent / "frontend"
         if hasattr(hass, "http") and hass.http is not None:
-            if frontend_dir.is_dir():
+            if await hass.async_add_executor_job(frontend_dir.is_dir):
                 await hass.http.async_register_static_paths(
                     [
                         StaticPathConfig(
