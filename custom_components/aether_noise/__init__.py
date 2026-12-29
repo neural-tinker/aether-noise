@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from contextlib import suppress
 from pathlib import Path
 from typing import Any
@@ -17,6 +18,7 @@ from homeassistant.core import (
     ServiceResponse,
     SupportsResponse,
 )
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.service import (
     async_extract_entity_ids,
@@ -84,6 +86,14 @@ _ROUTES_REGISTERED_KEY = f"{DOMAIN}_routes_registered"
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
+_TARGET_KEYS: tuple[str, ...] = (
+    ATTR_ENTITY_ID,
+    ATTR_DEVICE_ID,
+    ATTR_AREA_ID,
+    "floor_id",
+    "label_id",
+)
+
 _FALLBACK_TARGET_FIELDS: dict[Any, Any] = {
     vol.Optional(ATTR_ENTITY_ID): cv.comp_entity_ids,
     vol.Optional(ATTR_DEVICE_ID): vol.All(cv.ensure_list, [cv.string]),
@@ -92,9 +102,10 @@ _FALLBACK_TARGET_FIELDS: dict[Any, Any] = {
     vol.Optional("label_id"): vol.All(cv.ensure_list, [cv.string]),
 }
 
-_TARGET_FIELDS: dict[Any, Any] = dict(
-    getattr(cv, "TARGET_SERVICE_FIELDS", None) or _FALLBACK_TARGET_FIELDS
-)
+_TARGET_FIELDS: dict[Any, Any] = {
+    **_FALLBACK_TARGET_FIELDS,
+    **dict(getattr(cv, "TARGET_SERVICE_FIELDS", None) or {}),
+}
 
 SERVICE_START_SCHEMA = vol.Schema(
     {
@@ -171,10 +182,38 @@ SERVICE_GENERATE_EXPORT_SCHEMA = vol.Schema(
 SERVICE_DELETE_EXPORT_SCHEMA = vol.Schema({})
 
 
+def _call_has_explicit_target(call: ServiceCall) -> bool:
+    """Return True when the caller supplied a non-empty HA target selector value."""
+    for key in _TARGET_KEYS:
+        if key not in call.data:
+            continue
+        val = call.data.get(key)
+        if val is None:
+            continue
+        if isinstance(val, str):
+            cleaned = val.strip()
+            if cleaned and cleaned.lower() != "none":
+                return True
+            continue
+        if isinstance(val, (list, tuple, set)):
+            if any(
+                str(item).strip() and str(item).strip().lower() != "none"
+                for item in val
+                if item is not None
+            ):
+                return True
+            continue
+        return True
+    return False
+
+
 async def _async_resolve_target_media_players(
-    hass: HomeAssistant, call: ServiceCall
+    hass: HomeAssistant,
+    call: ServiceCall,
+    *,
+    include_known: Collection[str] = (),
 ) -> list[str]:
-    """Resolve `media_player.*` entity IDs from explicit `entity_id` or HA `target` selectors."""
+    """Resolve loaded `media_player.*` entity IDs from explicit `entity_id` or HA `target` selectors."""
     discovered: list[str] = []
     raw_eids = call.data.get(ATTR_ENTITY_ID)
     if isinstance(raw_eids, str):
@@ -187,15 +226,37 @@ async def _async_resolve_target_media_players(
             extracted = await async_extract_entity_ids(call)
         except TypeError:
             extracted = await async_extract_entity_ids(hass, call)  # type: ignore[arg-type]
-        for eid in extracted:
+        for eid in sorted(extracted):
             if eid not in discovered:
                 discovered.append(eid)
 
-    return [
-        eid.strip()
-        for eid in discovered
-        if isinstance(eid, str) and eid.strip().startswith("media_player.")
-    ]
+    known_set = set(include_known)
+    targets: list[str] = []
+    for eid in discovered:
+        if not isinstance(eid, str):
+            continue
+        cleaned = eid.strip()
+        if (
+            cleaned.startswith("media_player.")
+            and cleaned not in targets
+            and (hass.states.get(cleaned) is not None or cleaned in known_set)
+        ):
+            targets.append(cleaned)
+    return targets
+
+
+async def _async_require_target_media_players(
+    hass: HomeAssistant, call: ServiceCall
+) -> list[str]:
+    """Resolve target `media_player.*` entities for start/random or raise a clear error."""
+    targets = await _async_resolve_target_media_players(hass, call)
+    if targets:
+        return targets
+    if _call_has_explicit_target(call):
+        raise HomeAssistantError(
+            "No media_player entities matched the specified target."
+        )
+    raise HomeAssistantError("At least one media_player target is required.")
 
 
 async def _async_register_lovelace_resource(hass: HomeAssistant) -> bool:
@@ -260,7 +321,7 @@ def _register_services(
     """Register `aether_noise.start`, `aether_noise.random`, `aether_noise.stop`, and `aether_noise.preview_soundscape`."""
 
     async def _async_handle_start(call: ServiceCall) -> None:
-        targets = await _async_resolve_target_media_players(hass, call)
+        targets = await _async_require_target_media_players(hass, call)
         await coordinator.async_start_station(
             targets,
             preset=call.data.get(ATTR_PRESET, DEFAULT_PRESET_NAME),
@@ -268,7 +329,7 @@ def _register_services(
         )
 
     async def _async_handle_random(call: ServiceCall) -> None:
-        targets = await _async_resolve_target_media_players(hass, call)
+        targets = await _async_require_target_media_players(hass, call)
         await coordinator.async_start_random(
             targets,
             duration_minutes=call.data.get(ATTR_DURATION_MINUTES),
@@ -277,12 +338,13 @@ def _register_services(
         )
 
     async def _async_handle_stop(call: ServiceCall) -> None:
-        has_explicit_target = any(
-            key in call.data
-            for key in (ATTR_ENTITY_ID, ATTR_DEVICE_ID, ATTR_AREA_ID, "floor_id", "label_id")
-        )
+        has_explicit_target = _call_has_explicit_target(call)
         targets = (
-            await _async_resolve_target_media_players(hass, call)
+            await _async_resolve_target_media_players(
+                hass,
+                call,
+                include_known=coordinator.watchdog.active_speakers,
+            )
             if has_explicit_target
             else None
         )

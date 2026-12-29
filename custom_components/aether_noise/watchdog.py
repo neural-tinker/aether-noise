@@ -564,6 +564,40 @@ class SpeakerWatchdogManager:
             # Receiver app is still loading (e.g. Cast `off -> idle -> buffering`)
             managed.state = SubscriberState.STARTING.value
 
+    def validate_targets_and_capacity(self, entity_ids: list[str]) -> list[str]:
+        """Normalize and deduplicate loaded `media_player.*` target IDs and enforce `max_subscribers`."""
+        candidates: list[str] = []
+        for eid in entity_ids:
+            if not isinstance(eid, str):
+                continue
+            cleaned = eid.strip()
+            if cleaned.startswith("media_player.") and cleaned not in candidates:
+                candidates.append(cleaned)
+        if not candidates:
+            raise HomeAssistantError("At least one media_player target is required.")
+
+        missing = [eid for eid in candidates if self.hass.states.get(eid) is None]
+        if missing:
+            raise HomeAssistantError(
+                f"Unknown or unloaded media_player target: {', '.join(missing)}."
+            )
+        targets = candidates
+
+        cfg = self._config_getter()
+        max_subs = int(
+            clamp_float(
+                float(cfg.get(CONF_MAX_SUBSCRIBERS, DEFAULT_MAX_SUBSCRIBERS)),
+                MIN_MAX_SUBSCRIBERS,
+                MAX_MAX_SUBSCRIBERS,
+            )
+        )
+        new_targets = [eid for eid in targets if eid not in self._subscribers]
+        if len(self._subscribers) + len(new_targets) > max_subs:
+            raise HomeAssistantError(
+                f"Cannot exceed max_subscribers limit ({max_subs} concurrent speakers)."
+            )
+        return targets
+
     async def async_start_speakers(
         self,
         entity_ids: list[str],
@@ -574,29 +608,11 @@ class SpeakerWatchdogManager:
         params_override: SoundscapeParams | None = None,
     ) -> list[str]:
         """Wake shared DSP station if dormant and start LIVE streaming with PCM fade-in."""
-        targets = [
-            eid.strip()
-            for eid in entity_ids
-            if isinstance(eid, str) and eid.strip().startswith("media_player.")
-        ]
-        if not targets:
-            raise HomeAssistantError("At least one media_player target is required.")
-
+        targets = self.validate_targets_and_capacity(entity_ids)
         cfg = self._config_getter()
-        max_subs = int(
-            clamp_float(
-                float(cfg.get(CONF_MAX_SUBSCRIBERS, DEFAULT_MAX_SUBSCRIBERS)),
-                MIN_MAX_SUBSCRIBERS,
-                MAX_MAX_SUBSCRIBERS,
-            )
-        )
 
         async with self._lock:
-            new_targets = [eid for eid in targets if eid not in self._subscribers]
-            if len(self._subscribers) + len(new_targets) > max_subs:
-                raise HomeAssistantError(
-                    f"Cannot exceed max_subscribers limit ({max_subs} concurrent speakers)."
-                )
+            targets = self.validate_targets_and_capacity(targets)
 
             self._last_error = None
 

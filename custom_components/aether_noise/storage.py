@@ -1085,28 +1085,33 @@ class AetherNoiseStationCoordinator:
     ) -> list[str]:
         """Start streaming using a named/ID preset (or current saved station settings when omitted)."""
         await self.async_load()
-        was_random = self.random_override_active
+        targets = self.watchdog.validate_targets_and_capacity(entity_ids)
 
-        preset_applied = False
+        resolved_preset: dict[str, Any] | None = None
         if preset is not None and str(preset).strip():
-            resolved = self.resolve_preset(str(preset).strip())
-            if resolved is None:
+            preset_query = str(preset).strip()
+            resolved_preset = self.resolve_preset(preset_query)
+            if resolved_preset is None:
                 raise HomeAssistantError(
-                    f"Unknown Aether Noise preset '{str(preset).strip()}'."
+                    f"Unknown Aether Noise preset '{preset_query}'."
                 )
-            await self.async_select_preset(resolved["id"])
+
+        was_random = self.random_override_active
+        preset_applied = False
+        if resolved_preset is not None:
+            await self.async_select_preset(resolved_preset["id"])
             preset_applied = True
         else:
             self._ephemeral_mixer = None
             self._ephemeral_params = None
 
         params_override: SoundscapeParams | None = None
-        if self.broadcaster.is_broadcasting and (was_random or preset_applied):
+        if self.broadcaster.is_broadcasting and was_random and not preset_applied:
             snap = await self.async_refresh_telemetry_preview()
             params_override = snap.effective_params
 
         started = await self.watchdog.async_start_speakers(
-            entity_ids,
+            targets,
             duration_minutes=duration_minutes,
             fade_in_seconds=fade_in_seconds,
             watchdog_mode=watchdog_mode,
@@ -1126,6 +1131,8 @@ class AetherNoiseStationCoordinator:
     ) -> list[str]:
         """Randomize settings for a one-time streaming session without overwriting saved defaults."""
         await self.async_load()
+        targets = self.watchdog.validate_targets_and_capacity(entity_ids)
+
         prev_mixer = self._ephemeral_mixer
         prev_params = self._ephemeral_params
         ephemeral_mixer, ephemeral_params = self._generate_random_ephemeral_soundscape()
@@ -1134,7 +1141,7 @@ class AetherNoiseStationCoordinator:
 
         try:
             started = await self.watchdog.async_start_speakers(
-                entity_ids,
+                targets,
                 duration_minutes=duration_minutes,
                 fade_in_seconds=fade_in_seconds,
                 watchdog_mode=watchdog_mode,

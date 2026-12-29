@@ -4,6 +4,12 @@ All notable changes to **Aether Noise** (`aether-noise` / `custom_components/aet
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.8] - 2026-12-29
+
+### Fixed
+- **Side-Effect-Free Target & Subscriber Capacity Preflight (`__init__.py`, `storage.py`, `watchdog.py`):** Added `validate_targets_and_capacity` and `_async_require_target_media_players` so `aether_noise.start` and `aether_noise.random` validate loaded `media_player.*` targets and `max_subscribers` capacity before applying presets or activating ephemeral random overrides—raising clear `HomeAssistantError` messages (`"No media_player entities matched the specified target."` / `"At least one media_player target is required."`) without mutating saved presets or active streams.
+- **Targeted `aether_noise.stop` & Cross-Version Target Selector Fields (`__init__.py`):** Ensures `aether_noise.stop` with an explicit area/device/floor/label target that resolves to zero `media_player` entities leaves unrelated active speakers playing (while retaining `include_known` active speakers across state reloads), and merges `_FALLBACK_TARGET_FIELDS` with `cv.TARGET_SERVICE_FIELDS` for consistent Home Assistant target selector validation.
+
 ## [1.0.7] - 2026-12-28
 
 ### Fixed

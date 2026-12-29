@@ -4,7 +4,7 @@
   "target_type": "integration",
   "card_title": "Aether Noise",
   "card_description": "Procedural sleep soundscape station with savable presets, 4-trace visualizer, dynamic multi-sound mixer, browser preview, offline 1h MP3 export, and multi-room LIVE WAV fan-out.",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "github_owner": "neural-tinker",
   "repo_name": "aether-noise",
   "repo_url": "https://github.com/neural-tinker/aether-noise",
@@ -62,6 +62,14 @@
       "state": "dormant",
       "attributes": {
         "friendly_name": "Aether Noise Status"
+      }
+    },
+    "weather.home": {
+      "state": "clear-night",
+      "attributes": {
+        "friendly_name": "Home Weather",
+        "temperature": 14,
+        "temperature_unit": "°C"
       }
     }
   },

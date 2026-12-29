@@ -3106,26 +3106,71 @@ class FakePythonIntegrationBackend {
         lowerAct === "random") &&
       this.state.station
     ) {
+      const isWsSpeakerCall = lowerAct === "start_speakers" || lowerAct === "random_speakers";
+      if (isWsSpeakerCall && this.state.global_settings?.admin_control_only && !isAdmin) {
+        throw new Error("Station controls are locked to Home Assistant Administrators.");
+      }
       const st = this.state.station;
       const isRandom = lowerAct === "random_speakers" || lowerAct === "random";
-      const rawTargets = payload.entity_ids || payload.entity_id || [];
-      const targets = (Array.isArray(rawTargets) ? rawTargets : [rawTargets])
-        .map((x) => String(x || "").trim())
-        .filter((x) => x.startsWith("media_player."));
-      if (targets.length === 0) {
-        throw new Error("At least one media_player target is required.");
-      }
-      if (!isRandom && payload.preset) {
-        const presets = this._ensureAetherPresets(st);
-        const needle = String(payload.preset).trim().toLowerCase();
-        const matched = presets.find(
-          (p) => p.id.toLowerCase() === needle || p.name.toLowerCase() === needle
-        );
-        if (matched) {
-          this._applyAetherPresetToStation(st, matched);
+      const hasExplicitTarget = Boolean(
+        payload.__has_explicit_target ||
+          payload.entity_ids !== undefined ||
+          payload.entity_id !== undefined ||
+          payload.area_id !== undefined ||
+          payload.device_id !== undefined ||
+          payload.floor_id !== undefined ||
+          payload.label_id !== undefined
+      );
+      const rawTargets = payload.entity_ids ?? payload.entity_id ?? [];
+      const targets = [];
+      for (const item of Array.isArray(rawTargets) ? rawTargets : [rawTargets]) {
+        const cleaned = String(item || "").trim();
+        if (cleaned.startsWith("media_player.") && !targets.includes(cleaned)) {
+          targets.push(cleaned);
         }
       }
-      if (isRandom) {
+      if (targets.length === 0) {
+        if (hasExplicitTarget && (lowerAct === "start" || lowerAct === "random")) {
+          throw new Error("No media_player entities matched the specified target.");
+        }
+        throw new Error("At least one media_player target is required.");
+      }
+      if (typeof this.hasEntity === "function") {
+        const missing = targets.filter((eid) => !this.hasEntity(eid));
+        if (missing.length > 0) {
+          throw new Error(`Unknown or unloaded media_player target: ${missing.join(", ")}.`);
+        }
+      }
+      const maxSubs = Math.max(1, Math.min(16, Math.trunc(Number(st.max_subscribers ?? 6))));
+      const activeSet = new Set((st.subscribers || []).map((s) => s.entity_id));
+      const newTargets = targets.filter((eid) => !activeSet.has(eid));
+      if (activeSet.size + newTargets.length > maxSubs) {
+        throw new Error(`Cannot exceed max_subscribers limit (${maxSubs} concurrent speakers).`);
+      }
+
+      let resolvedPreset = null;
+      if (!isRandom && payload.preset !== undefined && String(payload.preset).trim() !== "") {
+        const presets = this._ensureAetherPresets(st);
+        const query = String(payload.preset).trim();
+        const needle = query.toLowerCase();
+        resolvedPreset =
+          presets.find((p) => p.id.toLowerCase() === needle || p.name.toLowerCase() === needle) ||
+          null;
+        if (!resolvedPreset) {
+          throw new Error(`Unknown Aether Noise preset '${query}'.`);
+        }
+      }
+
+      if (!isRandom) {
+        if (st.random_override_active && this._savedRandomMixer) {
+          Object.assign(st, this._savedRandomMixer);
+          this._savedRandomMixer = null;
+        }
+        st.random_override_active = false;
+        if (resolvedPreset) {
+          this._applyAetherPresetToStation(st, resolvedPreset);
+        }
+      } else {
         if (!this._savedRandomMixer) {
           this._savedRandomMixer = {
             base_type: st.base_type,
@@ -3182,19 +3227,32 @@ class FakePythonIntegrationBackend {
       this._recomputeAetherStation();
       extraMeta = { started: targets, random_override_active: Boolean(st.random_override_active) };
     } else if ((lowerAct === "stop_speakers" || lowerAct === "stop") && this.state.station) {
+      if (lowerAct === "stop_speakers" && this.state.global_settings?.admin_control_only && !isAdmin) {
+        throw new Error("Station controls are locked to Home Assistant Administrators.");
+      }
       const st = this.state.station;
-      const rawTargets = payload.entity_ids || payload.entity_id || null;
-      const targets = rawTargets
-        ? (Array.isArray(rawTargets) ? rawTargets : [rawTargets]).map((x) => String(x || "").trim())
+      const hasExplicitStopTarget = Boolean(
+        payload.__has_explicit_target ||
+          (payload.entity_ids !== undefined && payload.entity_ids !== null) ||
+          (payload.entity_id !== undefined && payload.entity_id !== null)
+      );
+      const rawTargets = payload.entity_ids ?? payload.entity_id ?? null;
+      const targets = hasExplicitStopTarget
+        ? (Array.isArray(rawTargets) ? rawTargets : rawTargets ? [rawTargets] : [])
+            .map((x) => String(x || "").trim())
+            .filter((x) => x.startsWith("media_player."))
         : null;
       const prev = st.active_speakers || [];
-      if (!targets || targets.length === 0) {
+      let stoppedList = [];
+      if (targets === null) {
+        stoppedList = [...prev];
         st.subscribers = [];
-      } else {
+      } else if (targets.length > 0) {
         const dropSet = new Set(targets);
+        stoppedList = prev.filter((eid) => dropSet.has(eid));
         st.subscribers = (st.subscribers || []).filter((s) => !dropSet.has(s.entity_id));
       }
-      st.active_speakers = st.subscribers.map((s) => s.entity_id);
+      st.active_speakers = (st.subscribers || []).map((s) => s.entity_id);
       st.subscriber_count = st.active_speakers.length;
       st.is_broadcasting = st.subscriber_count > 0;
       st.status = st.is_broadcasting ? "broadcasting" : "dormant";
@@ -3208,7 +3266,7 @@ class FakePythonIntegrationBackend {
         st.random_override_active = false;
         this._recomputeAetherStation();
       }
-      extraMeta = { stopped: targets && targets.length ? targets : prev };
+      extraMeta = { stopped: stoppedList };
     } else if (lowerAct === "toggle_lifeboat" && this.state.station) {
       const st = this.state.station;
       if (st.is_broadcasting) {
@@ -3863,6 +3921,9 @@ async function bootstrapSandbox() {
   let activeLayout = "card";
   let activeCardTag = slug;
   let statesMap = buildDefaultFakeStates(cfg.extra_entities || {}, cfg.use_generic_entities !== false);
+  if (pyBackend) {
+    pyBackend.hasEntity = (eid) => Boolean(statesMap[eid]);
+  }
   let autoFluctuateTimer = null;
   let cardEl = null;
   let splitEditorEl = null;
@@ -3878,8 +3939,13 @@ async function bootstrapSandbox() {
       if (eid.startsWith("media_player.")) {
         const sub = activeMap.get(eid);
         const nextState = sub ? "playing" : "idle";
-        const nextVol = sub ? sub.target_volume : cur.attributes?.volume_level ?? 0.35;
-        if (cur.state !== nextState || cur.attributes?.volume_level !== nextVol) {
+        const nextVol = sub?.target_volume ?? cur.attributes?.volume_level ?? 0.25;
+        const nextTitle = sub ? "Aether Noise (LIVE WAV)" : undefined;
+        if (
+          cur.state !== nextState ||
+          cur.attributes?.volume_level !== nextVol ||
+          cur.attributes?.media_title !== nextTitle
+        ) {
           statesMap = {
             ...statesMap,
             [eid]: {
@@ -3888,7 +3954,7 @@ async function bootstrapSandbox() {
               attributes: {
                 ...cur.attributes,
                 volume_level: nextVol,
-                media_title: sub ? "Aether Noise (LIVE WAV)" : undefined,
+                media_title: nextTitle,
               },
               last_updated: nowIso(),
             },
@@ -3905,6 +3971,35 @@ async function bootstrapSandbox() {
           "sensor.aether_noise_status": {
             ...statesMap["sensor.aether_noise_status"],
             state: nextSt,
+            last_updated: nowIso(),
+          },
+        };
+        changed = true;
+      }
+    }
+    if (statesMap["select.aether_noise_preset"]) {
+      const nextPresetName = String(st.active_preset_name || "Default");
+      const nextOptions = Array.isArray(st.presets) && st.presets.length > 0
+        ? st.presets.map((p) => String(p.name || "Default"))
+        : ["Default"];
+      const prevPresetObj = statesMap["select.aether_noise_preset"];
+      const prevOptions = Array.isArray(prevPresetObj.attributes?.options)
+        ? prevPresetObj.attributes.options
+        : [];
+      if (
+        prevPresetObj.state !== nextPresetName ||
+        prevOptions.length !== nextOptions.length ||
+        prevOptions.some((v, idx) => v !== nextOptions[idx])
+      ) {
+        statesMap = {
+          ...statesMap,
+          "select.aether_noise_preset": {
+            ...prevPresetObj,
+            state: nextPresetName,
+            attributes: {
+              ...prevPresetObj.attributes,
+              options: nextOptions,
+            },
             last_updated: nowIso(),
           },
         };
@@ -4105,9 +4200,80 @@ async function bootstrapSandbox() {
     }
 
     if (isIntegration && pyBackend && svcDomain === domain) {
-      pyBackend.mutate(getActiveUser(), service, serviceData || {});
-      renderBackendInspector();
-      return {};
+      const merged = { ...(serviceData || {}) };
+      const targetSrc = target && typeof target === "object" ? target : {};
+      const targetKeys = ["entity_id", "device_id", "area_id", "floor_id", "label_id"];
+      let hasExplicitTarget = false;
+      for (const tk of targetKeys) {
+        const val = merged[tk] !== undefined ? merged[tk] : targetSrc[tk];
+        if (val === undefined || val === null) continue;
+        if (typeof val === "string") {
+          if (val.trim() && val.trim().toLowerCase() !== "none") {
+            hasExplicitTarget = true;
+            if (merged[tk] === undefined) merged[tk] = val;
+          }
+        } else if (Array.isArray(val)) {
+          if (val.some((item) => item !== null && item !== undefined && String(item).trim() && String(item).trim().toLowerCase() !== "none")) {
+            hasExplicitTarget = true;
+            if (merged[tk] === undefined) merged[tk] = val;
+          }
+        }
+      }
+      if (hasExplicitTarget) {
+        merged.__has_explicit_target = true;
+        const resolvedIds = [];
+        const addResolved = (eid) => {
+          const clean = String(eid || "").trim();
+          if (clean && !resolvedIds.includes(clean)) resolvedIds.push(clean);
+        };
+        const rawEnt = merged.entity_id;
+        for (const item of Array.isArray(rawEnt) ? rawEnt : rawEnt ? [rawEnt] : []) {
+          addResolved(item);
+        }
+        const entReg = buildEntityRegistry(statesMap);
+        const areaSet = new Set(
+          (Array.isArray(merged.area_id) ? merged.area_id : merged.area_id ? [merged.area_id] : [])
+            .map((x) => String(x || "").trim())
+            .filter(Boolean)
+        );
+        const devSet = new Set(
+          (Array.isArray(merged.device_id) ? merged.device_id : merged.device_id ? [merged.device_id] : [])
+            .map((x) => String(x || "").trim())
+            .filter(Boolean)
+        );
+        const floorSet = new Set(
+          (Array.isArray(merged.floor_id) ? merged.floor_id : merged.floor_id ? [merged.floor_id] : [])
+            .map((x) => String(x || "").trim())
+            .filter(Boolean)
+        );
+        if (areaSet.size > 0 || devSet.size > 0 || floorSet.size > 0) {
+          for (const [eid, regEntry] of Object.entries(entReg)) {
+            if (!eid.startsWith("media_player.")) continue;
+            const areaFloor = areasRegistry[regEntry.area_id]?.floor_id || "";
+            if (
+              areaSet.has(regEntry.area_id) ||
+              devSet.has(regEntry.device_id) ||
+              (areaFloor && floorSet.has(areaFloor))
+            ) {
+              addResolved(eid);
+            }
+          }
+        }
+        merged.entity_ids = resolvedIds;
+      }
+      try {
+        const res = pyBackend.mutate(USERS.admin, service, merged);
+        syncAetherEntitiesFromBackend();
+        renderEntitiesPanel();
+        renderBackendInspector();
+        if (String(service || "").toLowerCase() === "preview_soundscape") {
+          return { response: res?.meta?.preview || {} };
+        }
+        return {};
+      } catch (err) {
+        pushLog("Service ERROR", `${svcDomain}.${service}: ${err?.message || err}`);
+        throw err;
+      }
     }
 
     return {};
@@ -4656,7 +4822,13 @@ async function bootstrapSandbox() {
     const activeCfg = activeCardConfigs[activeCardTag] || {};
 
     if (isIntegration && pyBackend) {
-      const domainSvcs = Object.keys(cfg.services?.[domain] || {});
+      const svcMap =
+        cfg.services?.[domain] && typeof cfg.services[domain] === "object"
+          ? cfg.services[domain]
+          : cfg.services && typeof cfg.services === "object"
+            ? cfg.services
+            : {};
+      const domainSvcs = Object.keys(svcMap);
       const wsCmds = cfg.ws_commands || [`${domain}/get_state`, `${domain}/subscribe`, `${domain}/mutate`];
       panel.innerHTML = `
         <div class="sbx-entity-box">
@@ -4686,7 +4858,18 @@ async function bootstrapSandbox() {
       `;
       for (const btn of panel.querySelectorAll("[data-run-svc]")) {
         btn.addEventListener("click", () => {
-          handleServiceCall(domain, btn.dataset.runSvc, {});
+          const svcName = btn.dataset.runSvc;
+          const defaultSpeaker =
+            Object.keys(statesMap)
+              .filter((k) => k.startsWith("media_player."))
+              .sort()[0] || "media_player.master_bedroom_speaker";
+          const svcData =
+            svcName === "start" || svcName === "random"
+              ? { entity_id: defaultSpeaker }
+              : svcName === "generate_export"
+                ? { bitrate_kbps: 128, duration_minutes: 60 }
+                : {};
+          Promise.resolve(handleServiceCall(domain, svcName, svcData)).catch(() => {});
         });
       }
     } else {
